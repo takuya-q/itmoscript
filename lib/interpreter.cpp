@@ -5,15 +5,17 @@
 #include <functional>
 #include <sstream>
 #include <algorithm>
+#include <optional>
 
-struct RuntimeError : std::exception
+RuntimeError::RuntimeError(const std::string &msg)
+    : message(msg)
 {
-    explicit RuntimeError(const char *msg) : m_(msg) {}
-    const char *what() const noexcept override { return m_; }
+}
 
-private:
-    const char *m_;
-};
+const char *RuntimeError::what() const noexcept
+{
+    return message.c_str();
+}
 struct BreakEx : std::exception
 {
 };
@@ -93,23 +95,81 @@ void Lexer::string()
             adv();
         adv();
     }
+
     if (atEnd())
         return;
+
     adv();
-    std::string raw = source_.substr(start_ + 1, current_ - start_ - 2);
-    tokens_.push_back({TokenType::STRING, raw, line_});
+
+    std::string value;
+    for (int i = static_cast<int>(start_) + 1; i < static_cast<int>(current_) - 1; ++i)
+    {
+        char c = source_[i];
+        if (c == '\\' && i + 1 < static_cast<int>(current_) - 1)
+        {
+            char next = source_[i + 1];
+            switch (next)
+            {
+            case 'n':
+                value.push_back('\n');
+                break;
+            case 't':
+                value.push_back('\t');
+                break;
+            case 'r':
+                value.push_back('\r');
+                break;
+            case '"':
+                value.push_back('"');
+                break;
+            case '\\':
+                value.push_back('\\');
+                break;
+            default:
+                value.push_back(next);
+                break;
+            }
+            i++;
+        }
+        else
+        {
+            value.push_back(c);
+        }
+    }
+
+    tokens_.push_back({TokenType::STRING, value, line_});
 }
 
 void Lexer::number()
 {
     while (isdigit(peek()))
         adv();
+
     if (peek() == '.' && isdigit(peek2()))
     {
         adv();
         while (isdigit(peek()))
             adv();
     }
+
+    if (peek() == 'e' || peek() == 'E')
+    {
+        char next1 = peek2();
+        if (isdigit(next1) || ((next1 == '+' || next1 == '-') && isdigit(source_[current_ + 2])))
+        {
+            adv();
+
+            if (peek() == '+' || peek() == '-')
+                adv();
+
+            if (!isdigit(peek()))
+                throw std::runtime_error("Invalid exponent in number");
+
+            while (isdigit(peek()))
+                adv();
+        }
+    }
+
     add(TokenType::NUMBER);
 }
 
@@ -161,6 +221,9 @@ void Lexer::scan()
         break;
     case '.':
         add(TokenType::DOT);
+        break;
+    case ':':
+        add(TokenType::COLON);
         break;
     case ';':
         add(TokenType::SEMICOLON);
@@ -730,9 +793,46 @@ std::unique_ptr<Expr> Parser::primary()
         }
         else if (match(TokenType::LEFT_BRACKET))
         {
-            auto idxExpr = expr();
-            need(TokenType::RIGHT_BRACKET, "expect ']'");
-            base = std::make_unique<IndexExpr>(std::move(base), std::move(idxExpr));
+            if (match(TokenType::COLON))
+            {
+                std::unique_ptr<Expr> startExpr = nullptr;
+                std::unique_ptr<Expr> endExpr = nullptr;
+
+                if (!check(TokenType::RIGHT_BRACKET))
+                {
+                    endExpr = expr();
+                }
+                need(TokenType::RIGHT_BRACKET, "expect ']' after slice");
+                base = std::make_unique<SliceExpr>(
+                    std::move(base),
+                    nullptr,
+                    std::move(endExpr));
+            }
+            else
+            {
+                auto startExpr = expr();
+
+                if (match(TokenType::COLON))
+                {
+                    std::unique_ptr<Expr> endExpr = nullptr;
+                    if (!check(TokenType::RIGHT_BRACKET))
+                    {
+                        endExpr = expr();
+                    }
+                    need(TokenType::RIGHT_BRACKET, "expect ']' after slice");
+                    base = std::make_unique<SliceExpr>(
+                        std::move(base),
+                        std::move(startExpr),
+                        std::move(endExpr));
+                }
+                else
+                {
+                    need(TokenType::RIGHT_BRACKET, "expect ']' after index");
+                    base = std::make_unique<IndexExpr>(
+                        std::move(base),
+                        std::move(startExpr));
+                }
+            }
         }
         else
         {
@@ -762,32 +862,112 @@ static std::unordered_map<std::string, Value> globals;
 using Builtin = std::function<Value(const std::vector<Value> &)>;
 static std::unordered_map<std::string, Builtin> builtins;
 
+static Value eval(const Expr *e);
+static void exec(const Stmt *s);
+
+static void execBlock(const BlockStmt *b)
+{
+    for (auto &st : b->stmts)
+        exec(st.get());
+}
+
 static void printVal(const Value &v)
 {
+    // 1) nil
     if (std::holds_alternative<std::monostate>(v))
     {
         *g_out << "nil";
+        return;
     }
-    else if (std::holds_alternative<double>(v))
+
+    // 2) число
+    if (std::holds_alternative<double>(v))
     {
         double d = std::get<double>(v);
         if (std::trunc(d) == d)
             *g_out << static_cast<long long>(d);
         else
             *g_out << d;
+        return;
     }
-    else if (std::holds_alternative<std::string>(v))
+
+    // 3) строка
+    if (std::holds_alternative<std::string>(v))
     {
         const auto &s = std::get<std::string>(v);
         if (s.find(' ') != std::string::npos)
             *g_out << '"' << s << '"';
         else
             *g_out << s;
+        return;
     }
-    else
+
+    // 4) список
+    if (std::holds_alternative<List>(v))
     {
-        *g_out << "<list|fn>";
+        auto lst = std::get<List>(v);
+        *g_out << "[";
+        for (size_t i = 0; i < lst->size(); ++i)
+        {
+            // (*lst)[i] — это shared_ptr<Value>, разыменуем:
+            printVal(*(*lst)[i]);
+            if (i + 1 < lst->size())
+                *g_out << ", ";
+        }
+        *g_out << "]";
+        return;
     }
+
+    // 5) функция
+    // В Value хранится std::shared_ptr<Function>
+    auto fnPtr = std::get<std::shared_ptr<Function>>(v);
+
+    // 5.1) Если у функции нет параметров — вызываем её и печатаем результат
+    if (fnPtr->params.empty())
+    {
+        // Сохраним глобальные переменные параметров (их нет, но общий шаблон приведения вызова повторим)
+        // В данном случае params.empty() == true, значит мы не должны клонировать/globals менять,
+        // поскольку нет локальных имен, которые нужно сбросить или сохранить.
+        Value retVal;           // сюда положим результат
+        bool hasReturn = false; // флаг, что встретили return
+
+        try
+        {
+            // Выполняем тело функции
+            // execBlock кидает RetEx, если встретился return
+            execBlock(fnPtr->body);
+
+            // Если execBlock завершился без броска RetEx, значит return не встречался —
+            // остаётся retVal = monostate (nil).
+        }
+        catch (RetEx &r)
+        {
+            hasReturn = true;
+            retVal = r.v; // r.v — это Value, который был передан в return
+        }
+        catch (RuntimeError &err)
+        {
+            // Если внутри функции при исполнении возник RuntimeError,
+            // просто выведем его сообщение и закончим
+            *g_out << "EXCEPTION: " << err.what();
+            return;
+        }
+
+        // Теперь напечатаем retVal (либо nil, если return не использовался)
+        printVal(retVal);
+        return;
+    }
+
+    // 5.2) Если у функции есть хотя бы один параметр — печатаем только её сигнатуру
+    //     как <fn(param1, param2, ...)>
+    *g_out << "<fn(";
+    for (size_t i = 0; i < fnPtr->params.size(); ++i)
+    {
+        *g_out << fnPtr->params[i];
+        if (i + 1 < fnPtr->params.size())
+            *g_out << ", ";
+    }
+    *g_out << ")>";
 }
 
 static void regBuiltins()
@@ -1125,14 +1305,6 @@ static void regBuiltins()
     };
 }
 
-static Value eval(const Expr *e);
-static void exec(const Stmt *s);
-static void execBlock(const BlockStmt *b)
-{
-    for (auto &st : b->stmts)
-        exec(st.get());
-}
-
 static double truthy(const Value &v)
 {
     if (std::holds_alternative<std::monostate>(v))
@@ -1192,6 +1364,18 @@ static Value eval(const Expr *e)
     {
         Value objV = eval(v->obj.get());
         Value idxV = eval(v->idx.get());
+
+        if (std::holds_alternative<std::string>(objV) && std::holds_alternative<double>(idxV))
+        {
+            const std::string &s = std::get<std::string>(objV);
+            long long idx = static_cast<long long>(std::get<double>(idxV));
+            if (idx < 0)
+                idx += static_cast<long long>(s.size());
+            if (idx < 0 || idx >= static_cast<long long>(s.size()))
+                throw RuntimeError{"Indexing: index out of bounds."};
+            return Value(std::string(1, s[idx]));
+        }
+
         if (!std::holds_alternative<List>(objV) || !std::holds_alternative<double>(idxV))
         {
             throw RuntimeError{"Indexing: first argument is not a list or second is not a number."};
@@ -1203,6 +1387,80 @@ static Value eval(const Expr *e)
             throw RuntimeError{"Indexing: index out of bounds."};
         }
         return *(*listPtr)[i];
+    }
+    if (auto s = dynamic_cast<const SliceExpr *>(e))
+    {
+        Value objV = eval(s->obj.get());
+
+        std::optional<long long> startIdx, endIdx;
+        if (s->start)
+        {
+            Value v = eval(s->start.get());
+            if (!std::holds_alternative<double>(v))
+                throw RuntimeError{"Slice: start is not a number"};
+            startIdx = static_cast<long long>(std::get<double>(v));
+        }
+        if (s->end)
+        {
+            Value v = eval(s->end.get());
+            if (!std::holds_alternative<double>(v))
+                throw RuntimeError{"Slice: end is not a number"};
+            endIdx = static_cast<long long>(std::get<double>(v));
+        }
+
+        if (std::holds_alternative<std::string>(objV))
+        {
+            std::string str = std::get<std::string>(objV);
+            long long len = static_cast<long long>(str.size());
+
+            long long iStart = startIdx.value_or(0LL);
+            long long iEnd = endIdx.value_or(len);
+
+            if (iStart < 0)
+                iStart += len;
+            if (iEnd < 0)
+                iEnd += len;
+
+            iStart = std::clamp(iStart, 0LL, len);
+            iEnd = std::clamp(iEnd, 0LL, len);
+
+            if (iStart > iEnd)
+                return Value(std::string(""));
+
+            return Value(str.substr(
+                static_cast<size_t>(iStart),
+                static_cast<size_t>(iEnd - iStart)));
+        }
+
+        if (std::holds_alternative<List>(objV))
+        {
+            auto listPtr = std::get<List>(objV);
+            long long len = static_cast<long long>(listPtr->size());
+
+            long long iStart = startIdx.value_or(0LL);
+            long long iEnd = endIdx.value_or(len);
+
+            if (iStart < 0)
+                iStart += len;
+            if (iEnd < 0)
+                iEnd += len;
+
+            iStart = std::clamp(iStart, 0LL, len);
+            iEnd = std::clamp(iEnd, 0LL, len);
+
+            if (iStart > iEnd)
+            {
+                return Value(std::make_shared<RawList>());
+            }
+            auto newList = std::make_shared<RawList>();
+            for (long long k = iStart; k < iEnd; ++k)
+            {
+                newList->push_back((*listPtr)[static_cast<size_t>(k)]);
+            }
+            return Value(newList);
+        }
+
+        throw RuntimeError{"Slice: object is neither string nor list"};
     }
     if (auto v = dynamic_cast<const UnaryExpr *>(e))
     {
@@ -1296,38 +1554,113 @@ static Value eval(const Expr *e)
                 return Value(std::get<double>(lhs) + std::get<double>(rhs));
             if (std::holds_alternative<std::string>(lhs) && std::holds_alternative<std::string>(rhs))
                 return Value(std::get<std::string>(lhs) + std::get<std::string>(rhs));
+            if (std::holds_alternative<List>(lhs) && std::holds_alternative<List>(rhs))
+            {
+                auto l1 = std::get<List>(lhs);
+                auto l2 = std::get<List>(rhs);
+                auto newList = std::make_shared<RawList>();
+                newList->reserve(l1->size() + l2->size());
+                for (auto &el : *l1)
+                    newList->push_back(el);
+                for (auto &el : *l2)
+                    newList->push_back(el);
+                return Value(newList);
+            }
             throw RuntimeError{"PLUS: incompatible types"};
 
         case TokenType::STAR:
+        {
             if (std::holds_alternative<double>(lhs) && std::holds_alternative<double>(rhs))
+            {
                 return Value(std::get<double>(lhs) * std::get<double>(rhs));
+            }
             if (std::holds_alternative<std::string>(lhs) && std::holds_alternative<double>(rhs))
             {
-                int n = static_cast<int>(std::get<double>(rhs));
-                if (n < 0)
-                    throw RuntimeError{"A"};
-                const std::string &str = std::get<std::string>(lhs);
+                const std::string &s = std::get<std::string>(lhs);
+                double raw = std::get<double>(rhs);
+                if (raw < 0 || std::floor(raw) != raw)
+                {
+                    throw RuntimeError{"STAR: incompatible types"};
+                }
+                int n = static_cast<int>(raw);
                 std::string out;
-                out.reserve(str.size() * n);
+                out.reserve(s.size() * n);
                 for (int i = 0; i < n; ++i)
-                    out += str;
+                    out += s;
                 return Value(out);
             }
             if (std::holds_alternative<double>(lhs) && std::holds_alternative<std::string>(rhs))
             {
-                int n = static_cast<int>(std::get<double>(lhs));
-                if (n < 0)
-                    throw RuntimeError{"A"};
-                const std::string &str = std::get<std::string>(rhs);
+                double raw = std::get<double>(lhs);
+                const std::string &s = std::get<std::string>(rhs);
+                if (raw < 0 || std::floor(raw) != raw)
+                {
+                    throw RuntimeError{"STAR: incompatible types"};
+                }
+                int n = static_cast<int>(raw);
                 std::string out;
-                out.reserve(str.size() * n);
+                out.reserve(s.size() * n);
                 for (int i = 0; i < n; ++i)
-                    out += str;
+                    out += s;
                 return Value(out);
             }
+            if (std::holds_alternative<List>(lhs) && std::holds_alternative<double>(rhs))
+            {
+                auto l = std::get<List>(lhs);
+                double raw = std::get<double>(rhs);
+                if (raw < 0 || std::floor(raw) != raw)
+                {
+                    throw RuntimeError{"STAR: incompatible types"};
+                }
+                int count = static_cast<int>(raw);
+                auto newList = std::make_shared<RawList>();
+                newList->reserve(l->size() * count);
+                for (int i = 0; i < count; ++i)
+                {
+                    for (auto &el : *l)
+                    {
+                        newList->push_back(el);
+                    }
+                }
+                return Value(newList);
+            }
+            if (std::holds_alternative<double>(lhs) && std::holds_alternative<List>(rhs))
+            {
+                double raw = std::get<double>(lhs);
+                auto l = std::get<List>(rhs);
+                if (raw < 0 || std::floor(raw) != raw)
+                {
+                    throw RuntimeError{"STAR: incompatible types"};
+                }
+                int count = static_cast<int>(raw);
+                auto newList = std::make_shared<RawList>();
+                newList->reserve(l->size() * count);
+                for (int i = 0; i < count; ++i)
+                {
+                    for (auto &el : *l)
+                    {
+                        newList->push_back(el);
+                    }
+                }
+                return Value(newList);
+            }
             throw RuntimeError{"STAR: incompatible types"};
-
+        }
         case TokenType::MINUS:
+            if (std::holds_alternative<std::string>(lhs) && std::holds_alternative<std::string>(rhs))
+            {
+                const std::string &s1 = std::get<std::string>(lhs);
+                const std::string &s2 = std::get<std::string>(rhs);
+                if (s1.size() >= s2.size() &&
+                    s1.compare(s1.size() - s2.size(), s2.size(), s2) == 0)
+                {
+                    return Value(s1.substr(0, s1.size() - s2.size()));
+                }
+                else
+                {
+                    return Value(s1);
+                }
+            }
             return Value(needNum(lhs) - needNum(rhs));
         case TokenType::SLASH:
         {
@@ -1346,17 +1679,68 @@ static Value eval(const Expr *e)
         case TokenType::CARET:
             return Value(std::pow(needNum(lhs), needNum(rhs)));
         case TokenType::EQUAL_EQUAL:
-            if (std::holds_alternative<std::string>(lhs) && std::holds_alternative<std::string>(rhs))
+        {
+            if (std::holds_alternative<std::monostate>(lhs) ||
+                std::holds_alternative<std::monostate>(rhs))
             {
-                return Value(std::get<std::string>(lhs) == std::get<std::string>(rhs) ? 1.0 : 0.0);
+                bool eq = std::holds_alternative<std::monostate>(lhs) &&
+                          std::holds_alternative<std::monostate>(rhs);
+                return Value(eq ? 1.0 : 0.0);
             }
-            return Value(needNum(lhs) == needNum(rhs) ? 1.0 : 0.0);
+            if (lhs.index() != rhs.index())
+            {
+                return Value(0.0);
+            }
+            if (auto pl = std::get_if<double>(&lhs))
+            {
+                return Value((*pl == std::get<double>(rhs)) ? 1.0 : 0.0);
+            }
+            if (auto pl = std::get_if<std::string>(&lhs))
+            {
+                return Value((*pl == std::get<std::string>(rhs)) ? 1.0 : 0.0);
+            }
+            if (auto pl = std::get_if<List>(&lhs))
+            {
+                return Value((*pl == std::get<List>(rhs)) ? 1.0 : 0.0);
+            }
+            if (auto pl = std::get_if<std::shared_ptr<Function>>(&lhs))
+            {
+                return Value((*pl == std::get<std::shared_ptr<Function>>(rhs)) ? 1.0 : 0.0);
+            }
+            return Value(0.0);
+        }
+
         case TokenType::BANG_EQUAL:
-            if (std::holds_alternative<std::string>(lhs) && std::holds_alternative<std::string>(rhs))
+        {
+            if (std::holds_alternative<std::monostate>(lhs) ||
+                std::holds_alternative<std::monostate>(rhs))
             {
-                return Value(std::get<std::string>(lhs) != std::get<std::string>(rhs) ? 1.0 : 0.0);
+                bool eq = std::holds_alternative<std::monostate>(lhs) &&
+                          std::holds_alternative<std::monostate>(rhs);
+                return Value(eq ? 0.0 : 1.0);
             }
-            return Value(needNum(lhs) != needNum(rhs) ? 1.0 : 0.0);
+            if (lhs.index() != rhs.index())
+            {
+                return Value(1.0);
+            }
+            if (auto pl = std::get_if<double>(&lhs))
+            {
+                return Value((*pl != std::get<double>(rhs)) ? 1.0 : 0.0);
+            }
+            if (auto pl = std::get_if<std::string>(&lhs))
+            {
+                return Value((*pl != std::get<std::string>(rhs)) ? 1.0 : 0.0);
+            }
+            if (auto pl = std::get_if<List>(&lhs))
+            {
+                return Value((*pl != std::get<List>(rhs)) ? 1.0 : 0.0);
+            }
+            if (auto pl = std::get_if<std::shared_ptr<Function>>(&lhs))
+            {
+                return Value((*pl != std::get<std::shared_ptr<Function>>(rhs)) ? 1.0 : 0.0);
+            }
+            return Value(1.0);
+        }
         case TokenType::LESS:
             return Value(needNum(lhs) < needNum(rhs) ? 1.0 : 0.0);
         case TokenType::LESS_EQUAL:

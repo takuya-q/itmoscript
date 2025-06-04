@@ -8,6 +8,15 @@
 #include <variant>
 #include <unordered_map>
 
+struct RuntimeError : public std::exception
+{
+    explicit RuntimeError(const std::string &msg);
+    const char *what() const noexcept override;
+
+private:
+    std::string message;
+};
+
 inline std::istringstream &operator<<(std::istringstream &in,
                                       const std::string &s)
 {
@@ -31,6 +40,7 @@ enum class TokenType
     RIGHT_BRACKET,
     COMMA,
     DOT,
+    COLON,
     SEMICOLON,
     PLUS,
     MINUS,
@@ -147,6 +157,16 @@ struct IndexExpr : Expr
     std::unique_ptr<Expr> obj, idx;
     IndexExpr(std::unique_ptr<Expr> o, std::unique_ptr<Expr> i);
 };
+struct SliceExpr : Expr
+{
+    std::unique_ptr<Expr> obj;
+    std::unique_ptr<Expr> start, end;
+    SliceExpr(std::unique_ptr<Expr> o,
+              std::unique_ptr<Expr> s,
+              std::unique_ptr<Expr> e)
+        : obj(std::move(o)), start(std::move(s)), end(std::move(e)) {}
+};
+
 struct UnaryExpr : Expr
 {
     TokenType op;

@@ -20,6 +20,7 @@ add_executable(
   math_tests.cpp
   string_tests.cpp
   list_tests.cpp
+  stl_tests.cpp
 )
 
 target_link_libraries(

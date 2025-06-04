@@ -116,3 +116,57 @@ TEST(MathTests, RndZeroAndNegative) {
     EXPECT_EQ(RunIS("print(rnd(0))"), "0");
     EXPECT_EQ(RunIS("print(rnd(-5))"), "0");
 }
+
+TEST(NumberTests, ExponentialInteger)
+{
+    EXPECT_EQ(RunIS("print(1e3)"), "1000");
+    EXPECT_EQ(RunIS("print(2E+2)"), "200");
+    EXPECT_EQ(RunIS("print(5e-1)"), "0.5");
+    EXPECT_EQ(RunIS("a = 1.23e2; print(a)"), "123");
+}
+
+TEST(NumberTests, ExponentialFractionalArithmetic)
+{
+    EXPECT_EQ(RunIS("print(1.5e2 + 2.5e1)"), "175");
+    EXPECT_EQ(RunIS("print(2e3 * 3e-1)"), "600");
+    EXPECT_EQ(RunIS("print((10e1 - 5e0) / 5e0)"), "19");
+}
+
+TEST(NumberTests, ExponentialWithoutFraction)
+{
+    EXPECT_EQ(RunIS("print(42e1)"), "420");
+    EXPECT_EQ(RunIS("print(3e-2)"), "0.03");
+}
+
+TEST(NumberTests, InvalidExponentialLiterals)
+{
+    {
+        std::istringstream in("print(1e)"); 
+        std::ostringstream oss;
+        bool ok = interpret(in, oss);
+        EXPECT_FALSE(ok);
+        EXPECT_TRUE(oss.str().rfind("EXCEPTION:", 0) == 0);
+    }
+    {
+        std::istringstream in("print(2e+)"); 
+        std::ostringstream oss;
+        bool ok = interpret(in, oss);
+        EXPECT_FALSE(ok);
+        EXPECT_TRUE(oss.str().rfind("EXCEPTION:", 0) == 0);
+    }
+}
+
+TEST(EscapeTests, NewlineSymbolInStringLength)
+{
+    EXPECT_EQ(RunIS("print(len(\"a\\nb\"))"), "3");
+}
+
+TEST(EscapeTests, TabAndCarriageReturnInStringLength)
+{
+    EXPECT_EQ(RunIS("print(len(\"x\\ty\\rz\"))"), "5");
+}
+
+TEST(EscapeTests, QuoteInsideString)
+{
+    EXPECT_EQ(RunIS("print(\"She said \\\"Hello\\\"\")"), "\"She said \"Hello\"\"");
+}
