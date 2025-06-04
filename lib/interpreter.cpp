@@ -603,11 +603,13 @@ std::unique_ptr<Expr> Parser::power()
     return expr_node;
 }
 
-std::unique_ptr<Expr> Parser::unary() {
-    if ( match(TokenType::NOT)    // логика «не»
-      || match(TokenType::BANG)   // логика «!»
-      || match(TokenType::MINUS)  // унарный минус
-    ) {
+std::unique_ptr<Expr> Parser::unary()
+{
+    if (match(TokenType::NOT)      // логика «не»
+        || match(TokenType::BANG)  // логика «!»
+        || match(TokenType::MINUS) // унарный минус
+    )
+    {
         // СРАЗУ берём prev().type — это ДОЛЖЕН быть именно MINUS (10), а не NUMBER
         TokenType op = prev().type;
         // Дальше рекурсивно распарсим правую часть, т.е. число 3.2
@@ -1039,7 +1041,15 @@ static void regBuiltins()
     {
         if (a.size() != 1 || !std::holds_alternative<double>(a[0]))
             throw RuntimeError{"round: expected one numeric argument"};
-        return Value(std::floor(std::get<double>(a[0]) + 0.5));
+        double v = std::get<double>(a[0]);
+        if (v >= 0.0)
+        {
+            return Value(std::floor(v + 0.5));
+        }
+        else
+        {
+            return Value(std::ceil(v - 0.5));
+        }
     };
 
     builtins["sqrt"] = [](const std::vector<Value> &a) -> Value
@@ -1080,11 +1090,6 @@ static void regBuiltins()
             throw RuntimeError{"to_string: expected one numeric argument"};
         return Value(std::to_string(std::get<double>(a[0])));
     };
-
-    for (auto &it : builtins)
-    {
-        std::cerr << "BUILTIN: " << it.first << "\n";
-    }
 }
 
 // fwd-decls
@@ -1122,25 +1127,6 @@ static double truthy(const Value &v)
 // ────────────────────── eval(expr) — main ─────────────
 static Value eval(const Expr *e)
 {
-    if (dynamic_cast<const VariableExpr *>(e)) {
-        std::cerr << "[DBG] eval: VariableExpr\n";
-    } else if (dynamic_cast<const LiteralExpr *>(e)) {
-        std::cerr << "[DBG] eval: LiteralExpr\n";
-    } else if (dynamic_cast<const ListExpr *>(e)) {
-        std::cerr << "[DBG] eval: ListExpr\n";
-    } else if (dynamic_cast<const IndexExpr *>(e)) {
-        std::cerr << "[DBG] eval: IndexExpr\n";
-    } else if (dynamic_cast<const UnaryExpr *>(e)) {
-        std::cerr << "[DBG] eval: UnaryExpr\n";
-    } else if (dynamic_cast<const BinaryExpr *>(e)) {
-        std::cerr << "[DBG] eval: BinaryExpr\n";
-    } else if (dynamic_cast<const FunctionExpr *>(e)) {
-        std::cerr << "[DBG] eval: FunctionExpr\n";
-    } else if (dynamic_cast<const CallExpr *>(e)) {
-        std::cerr << "[DBG] eval: CallExpr\n";
-    } else {
-        std::cerr << "[DBG] eval: UNKNOWN_EXPR\n";
-    }
     // variables
     if (auto v = dynamic_cast<const VariableExpr *>(e))
     {
@@ -1209,7 +1195,7 @@ static Value eval(const Expr *e)
     // unary
     if (auto v = dynamic_cast<const UnaryExpr *>(e))
     {
-         std::cerr << "[DBG] eval: got UnaryExpr with op = " << static_cast<int>(v->op) << "\n";
+        std::cerr << "[DBG] eval: got UnaryExpr with op = " << static_cast<int>(v->op) << "\n";
         Value r = eval(v->right.get());
         double d = std::holds_alternative<double>(r) ? std::get<double>(r) : 0.0;
         switch (v->op)
@@ -1551,12 +1537,6 @@ bool interpret(std::istream &in, std::ostream &out)
     try
     {
         auto tokens = Lexer(src).tokenize();
-        std::cerr << "=== DUMP TOKENS ===\n";
-        for (auto &tk : tokens)
-        {
-            std::cerr << "[" << tk.lexeme << "," << (int)tk.type << "] ";
-        }
-        std::cerr << "\n=== END TOKENS ===\n";
         Parser P(tokens);
         auto prog = P.parse();
         for (auto &st : prog)
