@@ -18,6 +18,7 @@ add_executable(
   types_test.cpp
   loop_and_branch_test.cpp
   math_tests.cpp
+  string_tests.cpp
 )
 
 target_link_libraries(

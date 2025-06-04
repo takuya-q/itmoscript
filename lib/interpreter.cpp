@@ -620,106 +620,100 @@ std::unique_ptr<Expr> Parser::unary()
     return primary();
 }
 
-// ────────────────────── primary + вызовы ─────────────
-std::unique_ptr<Expr> Parser::primary()
-{
-    // Пропускаем пустые переводы строк и точку с запятой,
-    // чтобы парсер не ломался на них внутри выражений.
-    while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON))
-    {
-    }
+std::unique_ptr<Expr> Parser::primary() {
+    while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON)) {}
 
-    // Литеральные значения: число, строка, true, false, nil
-    if (match(TokenType::NUMBER))
-        return std::make_unique<LiteralExpr>(std::stod(prev().lexeme));
-    if (match(TokenType::STRING))
-        return std::make_unique<LiteralExpr>(prev().lexeme);
-    if (match(TokenType::TRUE))
-        return std::make_unique<LiteralExpr>(true);
-    if (match(TokenType::FALSE))
-        return std::make_unique<LiteralExpr>(false);
-    if (match(TokenType::NIL))
-        return std::make_unique<LiteralExpr>();
+    if (match(TokenType::FUNCTION)) {
+        need(TokenType::LEFT_PAREN, "(");
+        std::vector<std::string> params;
+        if (!check(TokenType::RIGHT_PAREN)) {
+            do {
+                params.push_back(need(TokenType::IDENTIFIER, "param").lexeme);
+            } while (match(TokenType::COMMA));
+        }
+        need(TokenType::RIGHT_PAREN, ")");
 
-    // Идентификаторы (переменные) и возможные за ними вызовы или индексация
-    if (match(TokenType::IDENTIFIER))
-    {
-        std::unique_ptr<Expr> base = std::make_unique<VariableExpr>(prev().lexeme);
-        for (;;)
-        {
-            if (match(TokenType::LEFT_PAREN))
-            {
-                base = finishCall(std::move(base)); // func(...)
+        auto body = block();
+
+        need(TokenType::FUNCTION, "function");
+
+        std::unique_ptr<Expr> base = 
+            std::make_unique<FunctionExpr>(std::move(params), std::move(body));
+
+        for (;;) {
+            if (match(TokenType::LEFT_PAREN)) {
+                base = finishCall(std::move(base));
             }
-            else if (match(TokenType::LEFT_BRACKET))
-            {
-                auto idx = expr(); // var[expr]
+            else if (match(TokenType::LEFT_BRACKET)) {
+                auto idxExpr = expr();
                 need(TokenType::RIGHT_BRACKET, "]");
-                base = std::make_unique<IndexExpr>(std::move(base), std::move(idx));
+                base = std::make_unique<IndexExpr>(std::move(base), std::move(idxExpr));
             }
-            else
-            {
+            else {
                 break;
             }
         }
         return base;
     }
 
-    // Литерал-список: [ elem1, elem2, ... , ]  (последняя запятая разрешена)
-    if (match(TokenType::LEFT_BRACKET))
-    {
-        std::vector<std::unique_ptr<Expr>> els;
-        if (!check(TokenType::RIGHT_BRACKET))
-        {
-            // Парсим первый элемент списка
-            els.push_back(expr());
+    if (match(TokenType::NUMBER)) {
+        return std::make_unique<LiteralExpr>(std::stod(prev().lexeme));
+    }
+    if (match(TokenType::STRING)) {
+        return std::make_unique<LiteralExpr>(prev().lexeme);
+    }
+    if (match(TokenType::TRUE)) {
+        return std::make_unique<LiteralExpr>(true);
+    }
+    if (match(TokenType::FALSE)) {
+        return std::make_unique<LiteralExpr>(false);
+    }
+    if (match(TokenType::NIL)) {
+        return std::make_unique<LiteralExpr>();
+    }
 
-            // Парсим остальные: после каждого запятого пропускаем NEWLINE/SEMICOLON
-            while (match(TokenType::COMMA))
-            {
-                while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON))
-                {
-                    // просто пропускаем пустые строки/`;`
-                }
-                // Если сразу ’]’ — это trailing comma, выходим из цикла
+    std::unique_ptr<Expr> base;
+    if (match(TokenType::IDENTIFIER)) {
+        base = std::make_unique<VariableExpr>(prev().lexeme);
+    }
+    else if (match(TokenType::LEFT_BRACKET)) {
+        std::vector<std::unique_ptr<Expr>> elements;
+        if (!check(TokenType::RIGHT_BRACKET)) {
+            elements.push_back(expr());
+            while (match(TokenType::COMMA)) {
+                while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON)) { }
                 if (check(TokenType::RIGHT_BRACKET))
                     break;
-                // Иначе парсим следующий элемент
-                els.push_back(expr());
+                elements.push_back(expr());
             }
         }
         need(TokenType::RIGHT_BRACKET, "]");
-        return std::make_unique<ListExpr>(std::move(els));
+        base = std::make_unique<ListExpr>(std::move(elements));
     }
-
-    // Скобочное выражение: (expr)
-    if (match(TokenType::LEFT_PAREN))
-    {
-        auto e = expr();
+    else if (match(TokenType::LEFT_PAREN)) {
+        auto inner = expr();
         need(TokenType::RIGHT_PAREN, ")");
-        return e;
+        base = std::move(inner);
+    }
+    else {
+        throw std::runtime_error("unexpected token");
     }
 
-    // Анонимная функция: function(params) body end function
-    if (match(TokenType::FUNCTION))
-    {
-        need(TokenType::LEFT_PAREN, "(");
-        std::vector<std::string> ps;
-        if (!check(TokenType::RIGHT_PAREN))
-        {
-            do
-            {
-                ps.push_back(need(TokenType::IDENTIFIER, "param").lexeme);
-            } while (match(TokenType::COMMA));
+    for (;;) {
+        if (match(TokenType::LEFT_PAREN)) {
+            base = finishCall(std::move(base));
         }
-        need(TokenType::RIGHT_PAREN, ")");
-        auto body = block();
-        need(TokenType::FUNCTION, "function");
-        return std::make_unique<FunctionExpr>(std::move(ps), std::move(body));
+        else if (match(TokenType::LEFT_BRACKET)) {
+            auto idxExpr = expr();
+            need(TokenType::RIGHT_BRACKET, "]");
+            base = std::make_unique<IndexExpr>(std::move(base), std::move(idxExpr));
+        }
+        else {
+            break;
+        }
     }
 
-    // Если ни одно из вышеперечисленных — бросаем ошибку
-    throw std::runtime_error("unexpected token");
+    return base;
 }
 
 std::unique_ptr<Expr> Parser::finishCall(std::unique_ptr<Expr> callee)
@@ -1537,6 +1531,14 @@ bool interpret(std::istream &in, std::ostream &out)
     try
     {
         auto tokens = Lexer(src).tokenize();
+        // ====== ВЫВОД ТЕКЕНОВ В STDERR ======
+        std::cerr << "=== Tokens: ===\n";
+        for (auto &tk : tokens)
+        {
+            std::cerr << "  [" << static_cast<int>(tk.type)
+                      << "] \"" << tk.lexeme << "\" (line " << tk.line << ")\n";
+        }
+        std::cerr << "===============\n";
         Parser P(tokens);
         auto prog = P.parse();
         for (auto &st : prog)
