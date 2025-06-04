@@ -6,7 +6,6 @@
 #include <sstream>
 #include <algorithm>
 
-// ────────────────────── exceptions ──────────────────────
 struct RuntimeError : std::exception
 {
     explicit RuntimeError(const char *msg) : m_(msg) {}
@@ -27,7 +26,6 @@ struct RetEx : std::exception
     explicit RetEx(Value x) : v(std::move(x)) {}
 };
 
-// ────────────────────── AST ctors ───────────────────────
 LiteralExpr::LiteralExpr() : kind(Kind::NIL) {}
 LiteralExpr::LiteralExpr(double v) : kind(Kind::NUM), num(v) {}
 LiteralExpr::LiteralExpr(bool b) : kind(Kind::BOOL), boolean(b) {}
@@ -58,7 +56,6 @@ FunctionStmt::FunctionStmt(std::string n, std::vector<std::string> p, std::uniqu
 Function::Function(std::vector<std::string> p, const BlockStmt *b)
     : params(std::move(p)), body(b) {}
 
-// ────────────────────── Lexer ───────────────────────────
 Lexer::Lexer(std::string s) : source_(std::move(s)) {}
 
 bool Lexer::atEnd() const { return current_ >= source_.size(); }
@@ -98,7 +95,7 @@ void Lexer::string()
     }
     if (atEnd())
         return;
-    adv(); // closing "
+    adv();
     std::string raw = source_.substr(start_ + 1, current_ - start_ - 2);
     tokens_.push_back({TokenType::STRING, raw, line_});
 }
@@ -221,7 +218,6 @@ std::vector<Token> Lexer::tokenize()
     return tokens_;
 }
 
-// ────────────────────── Parser ───────────────────────────
 Parser::Parser(const std::vector<Token> &t) : tk(t), idx(0) {}
 const Token &Parser::peek() const { return tk[idx]; }
 const Token &Parser::prev() const { return tk[idx - 1]; }
@@ -249,29 +245,36 @@ Token Parser::adv()
     return tk[idx - 1];
 }
 
-// ────────────────────── Parser — верхний уровень ─────
 std::vector<std::unique_ptr<Stmt>> Parser::parse()
 {
     std::vector<std::unique_ptr<Stmt>> prog;
     while (!atEnd())
+    {
         if (auto s = decl())
+        {
             prog.push_back(std::move(s));
+        }
+    }
     return prog;
 }
+
 std::unique_ptr<Stmt> Parser::decl()
 {
-    while (match(TokenType::NEWLINE))
+    while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON) || match(TokenType::COMMA))
     {
     }
     if (atEnd())
         return nullptr;
     if (match(TokenType::FUNCTION))
+    {
         return funcDecl();
+    }
     return stmt();
 }
+
 std::unique_ptr<Stmt> Parser::stmt()
 {
-    while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON))
+    while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON) || match(TokenType::COMMA))
     {
     }
 
@@ -302,61 +305,68 @@ std::unique_ptr<Stmt> Parser::stmt()
 
     return exprStmt();
 }
+
 std::unique_ptr<BlockStmt> Parser::block()
 {
-    std::vector<std::unique_ptr<Stmt>> ss;
+    std::vector<std::unique_ptr<Stmt>> stmts;
     for (;;)
     {
-        // 1) Сначала «съедаем» любой перевод строки или ';'
-        while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON))
+        while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON) || match(TokenType::COMMA))
         {
-            /* ничего не делаем, просто пропускаем */
         }
-
-        // 2) Теперь, если мы на END или ELSE (или EOF), выходим из цикла:
         if (check(TokenType::END) || check(TokenType::ELSE) || atEnd())
+        {
             break;
-
-        // 3) Иначе, парсим очередное объявление/оператор:
+        }
         if (auto s = decl())
         {
-            ss.push_back(std::move(s));
+            stmts.push_back(std::move(s));
         }
     }
-
-    // После того как вышли из цикла, если это действительно END, съедаем его:
     if (check(TokenType::END))
     {
         need(TokenType::END, "expect 'end'");
     }
-
-    return std::make_unique<BlockStmt>(std::move(ss));
+    return std::make_unique<BlockStmt>(std::move(stmts));
 }
 
-// ── Parser::ifStmt()
 std::unique_ptr<Stmt> Parser::ifStmt()
 {
-    // Сначала облицовываем базовый if: условие уже прочитано
     auto cond = expr();
-    // Проглотить THEN или NEWLINE (если они есть)
-    match(TokenType::THEN) || match(TokenType::NEWLINE);
-
-    // Парсим «then»-блок (он может быть многострочным или однострочным)
+    bool hasThen = match(TokenType::THEN);
+    bool isMultiLine = hasThen && match(TokenType::NEWLINE);
     std::unique_ptr<BlockStmt> thenB;
-    if (match(TokenType::NEWLINE))
+
+    if (isMultiLine)
     {
-        // многострочный вариант: блок до «end» или «else»
         thenB = block();
+    }
+    else if (hasThen)
+    {
+        auto singleThen = stmt();
+        {
+            std::vector<std::unique_ptr<Stmt>> v;
+            v.push_back(std::move(singleThen));
+            thenB = std::make_unique<BlockStmt>(std::move(v));
+        }
+        std::unique_ptr<BlockStmt> elseB = nullptr;
+        if (match(TokenType::ELSE))
+        {
+            auto singleElse = stmt();
+            std::vector<std::unique_ptr<Stmt>> ve;
+            ve.push_back(std::move(singleElse));
+            elseB = std::make_unique<BlockStmt>(std::move(ve));
+        }
+        need(TokenType::END, "expect 'end' after single-line if");
+        need(TokenType::IF, "expect 'if' after end");
+        return std::make_unique<IfStmt>(std::move(cond), std::move(thenB), std::move(elseB));
     }
     else
     {
-        std::vector<std::unique_ptr<Stmt>> stmts;
-        stmts.push_back(stmt());
-        thenB = std::make_unique<BlockStmt>(std::move(stmts));
+        thenB = block();
     }
 
     auto rootIf = std::make_unique<IfStmt>(std::move(cond), std::move(thenB), nullptr);
-
     IfStmt *current = rootIf.get();
 
     while (match(TokenType::ELSE))
@@ -365,7 +375,6 @@ std::unique_ptr<Stmt> Parser::ifStmt()
         {
             auto eCond = expr();
             match(TokenType::THEN) || match(TokenType::NEWLINE);
-
             std::unique_ptr<BlockStmt> eThen;
             if (match(TokenType::NEWLINE))
             {
@@ -373,11 +382,11 @@ std::unique_ptr<Stmt> Parser::ifStmt()
             }
             else
             {
+                auto singleElseIf = stmt();
                 std::vector<std::unique_ptr<Stmt>> tmp;
-                tmp.push_back(stmt());
+                tmp.push_back(std::move(singleElseIf));
                 eThen = std::make_unique<BlockStmt>(std::move(tmp));
             }
-
             auto nestedIf = std::make_unique<IfStmt>(std::move(eCond), std::move(eThen), nullptr);
             std::vector<std::unique_ptr<Stmt>> wrap;
             wrap.push_back(std::move(nestedIf));
@@ -391,6 +400,7 @@ std::unique_ptr<Stmt> Parser::ifStmt()
             break;
         }
     }
+
     if (check(TokenType::IF))
     {
         adv();
@@ -401,72 +411,81 @@ std::unique_ptr<Stmt> Parser::ifStmt()
 
 std::unique_ptr<Stmt> Parser::whileStmt()
 {
-    auto c = expr();
-    auto b = block();
+    auto cond = expr();
+    auto body = block();
     if (check(TokenType::WHILE))
+    {
         adv();
-    return std::make_unique<WhileStmt>(std::move(c), std::move(b));
+    }
+    return std::make_unique<WhileStmt>(std::move(cond), std::move(body));
 }
+
 std::unique_ptr<Stmt> Parser::forStmt()
 {
-    auto v = need(TokenType::IDENTIFIER, "loop var").lexeme;
-    need(TokenType::IN, "in");
-    auto it = expr();
-    auto b = block();
+    while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON) || match(TokenType::COMMA))
+    {
+    }
+    auto var = need(TokenType::IDENTIFIER, "loop var").lexeme;
+    need(TokenType::IN, "expect 'in' after loop variable");
+    auto iterable = expr();
+    auto body = block();
     if (check(TokenType::FOR))
+    {
         adv();
-    return std::make_unique<ForStmt>(v, std::move(it), std::move(b));
+    }
+    return std::make_unique<ForStmt>(std::move(var), std::move(iterable), std::move(body));
 }
+
 std::unique_ptr<Stmt> Parser::returnStmt()
 {
-    std::unique_ptr<Expr> v;
-    if (!check(TokenType::NEWLINE) && !check(TokenType::SEMICOLON))
-        v = expr();
-    match(TokenType::SEMICOLON) || match(TokenType::NEWLINE);
-    return std::make_unique<ReturnStmt>(std::move(v));
+    std::unique_ptr<Expr> value = nullptr;
+    if (!check(TokenType::NEWLINE) && !check(TokenType::SEMICOLON) && !check(TokenType::COMMA))
+    {
+        value = expr();
+    }
+    match(TokenType::SEMICOLON) || match(TokenType::NEWLINE) || match(TokenType::COMMA);
+    return std::make_unique<ReturnStmt>(std::move(value));
 }
+
 std::unique_ptr<Stmt> Parser::exprStmt()
 {
     auto e = expr();
-    match(TokenType::SEMICOLON) || match(TokenType::NEWLINE);
+    match(TokenType::SEMICOLON) || match(TokenType::NEWLINE) || match(TokenType::COMMA);
     return std::make_unique<ExprStmt>(std::move(e));
 }
+
 std::unique_ptr<Stmt> Parser::funcDecl()
 {
-    auto name = need(TokenType::IDENTIFIER, "name").lexeme;
-    need(TokenType::LEFT_PAREN, "(");
-    std::vector<std::string> ps;
+    auto name = need(TokenType::IDENTIFIER, "expect function name").lexeme;
+    need(TokenType::LEFT_PAREN, "expect '(' after function name");
+    std::vector<std::string> params;
     if (!check(TokenType::RIGHT_PAREN))
     {
         do
-            ps.push_back(need(TokenType::IDENTIFIER, "param").lexeme);
-        while (match(TokenType::COMMA));
+        {
+            params.push_back(need(TokenType::IDENTIFIER, "expect parameter name").lexeme);
+        } while (match(TokenType::COMMA));
     }
-    need(TokenType::RIGHT_PAREN, ")");
-    auto b = block();
+    need(TokenType::RIGHT_PAREN, "expect ')'");
+    auto body = block();
     if (check(TokenType::FUNCTION))
+    {
         adv();
-    return std::make_unique<FunctionStmt>(name, std::move(ps), std::move(b));
+    }
+    return std::make_unique<FunctionStmt>(name, std::move(params), std::move(body));
 }
 
-// ────────────────────── Pratt-выражения ───────────────
 std::unique_ptr<Expr> Parser::expr() { return assign(); }
-// ─────────────────── Parser::assign() ───────────────────
-// (оставляем ваш код пропуска пустых строк/точек‐с‐запятой)
 std::unique_ptr<Expr> Parser::assign()
 {
-    while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON))
+    while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON) || match(TokenType::COMMA))
     {
     }
-
     auto left = lor();
-    if (match(TokenType::EQUAL) || match(TokenType::PLUS_EQUAL) ||
-        match(TokenType::MINUS_EQUAL) || match(TokenType::STAR_EQUAL) ||
-        match(TokenType::SLASH_EQUAL) || match(TokenType::PERCENT_EQUAL) ||
-        match(TokenType::CARET_EQUAL))
+    if (match(TokenType::EQUAL) || match(TokenType::PLUS_EQUAL) || match(TokenType::MINUS_EQUAL) || match(TokenType::STAR_EQUAL) || match(TokenType::SLASH_EQUAL) || match(TokenType::PERCENT_EQUAL) || match(TokenType::CARET_EQUAL))
     {
         TokenType op = prev().type;
-        while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON))
+        while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON) || match(TokenType::COMMA))
         {
         }
         auto right = assign();
@@ -475,17 +494,16 @@ std::unique_ptr<Expr> Parser::assign()
     return left;
 }
 
-// ─────────────────── Parser::lor() ───────────────────
 std::unique_ptr<Expr> Parser::lor()
 {
-    while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON))
+    while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON) || match(TokenType::COMMA))
     {
     }
     auto expr_node = land();
     while (match(TokenType::OR))
     {
         TokenType op = prev().type;
-        while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON))
+        while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON) || match(TokenType::COMMA))
         {
         }
         auto right = land();
@@ -494,17 +512,16 @@ std::unique_ptr<Expr> Parser::lor()
     return expr_node;
 }
 
-// ─────────────────── Parser::land() ───────────────────
 std::unique_ptr<Expr> Parser::land()
 {
-    while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON))
+    while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON) || match(TokenType::COMMA))
     {
     }
     auto expr_node = equality();
     while (match(TokenType::AND))
     {
         TokenType op = prev().type;
-        while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON))
+        while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON) || match(TokenType::COMMA))
         {
         }
         auto right = equality();
@@ -513,17 +530,16 @@ std::unique_ptr<Expr> Parser::land()
     return expr_node;
 }
 
-// ───────────────── Parser::equality() ─────────────────
 std::unique_ptr<Expr> Parser::equality()
 {
-    while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON))
+    while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON) || match(TokenType::COMMA))
     {
     }
     auto expr_node = compare();
     while (match(TokenType::EQUAL_EQUAL) || match(TokenType::BANG_EQUAL))
     {
         TokenType op = prev().type;
-        while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON))
+        while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON) || match(TokenType::COMMA))
         {
         }
         auto right = compare();
@@ -532,18 +548,16 @@ std::unique_ptr<Expr> Parser::equality()
     return expr_node;
 }
 
-// ────────────────── Parser::compare() ──────────────────
 std::unique_ptr<Expr> Parser::compare()
 {
-    while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON))
+    while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON) || match(TokenType::COMMA))
     {
     }
     auto expr_node = term();
-    while (match(TokenType::LESS) || match(TokenType::LESS_EQUAL) ||
-           match(TokenType::GREATER) || match(TokenType::GREATER_EQUAL))
+    while (match(TokenType::LESS) || match(TokenType::LESS_EQUAL) || match(TokenType::GREATER) || match(TokenType::GREATER_EQUAL))
     {
         TokenType op = prev().type;
-        while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON))
+        while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON) || match(TokenType::COMMA))
         {
         }
         auto right = term();
@@ -552,17 +566,16 @@ std::unique_ptr<Expr> Parser::compare()
     return expr_node;
 }
 
-// ─────────────────── Parser::term() ───────────────────
 std::unique_ptr<Expr> Parser::term()
 {
-    while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON))
+    while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON) || match(TokenType::COMMA))
     {
     }
     auto expr_node = factor();
     while (match(TokenType::PLUS) || match(TokenType::MINUS))
     {
         TokenType op = prev().type;
-        while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON))
+        while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON) || match(TokenType::COMMA))
         {
         }
         auto right = factor();
@@ -571,17 +584,16 @@ std::unique_ptr<Expr> Parser::term()
     return expr_node;
 }
 
-// ────────────────── Parser::factor() ──────────────────
 std::unique_ptr<Expr> Parser::factor()
 {
-    while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON))
+    while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON) || match(TokenType::COMMA))
     {
     }
     auto expr_node = power();
     while (match(TokenType::STAR) || match(TokenType::SLASH) || match(TokenType::PERCENT))
     {
         TokenType op = prev().type;
-        while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON))
+        while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON) || match(TokenType::COMMA))
         {
         }
         auto right = power();
@@ -590,7 +602,6 @@ std::unique_ptr<Expr> Parser::factor()
     return expr_node;
 }
 
-// ────────────────── Parser::power() ──────────────────
 std::unique_ptr<Expr> Parser::power()
 {
     auto expr_node = unary();
@@ -605,114 +616,129 @@ std::unique_ptr<Expr> Parser::power()
 
 std::unique_ptr<Expr> Parser::unary()
 {
-    if (match(TokenType::NOT)      // логика «не»
-        || match(TokenType::BANG)  // логика «!»
-        || match(TokenType::MINUS) // унарный минус
-    )
+    if (match(TokenType::NOT) || match(TokenType::BANG) || match(TokenType::MINUS))
     {
-        // СРАЗУ берём prev().type — это ДОЛЖЕН быть именно MINUS (10), а не NUMBER
         TokenType op = prev().type;
-        // Дальше рекурсивно распарсим правую часть, т.е. число 3.2
-        auto rightExpr = unary();
-        return std::make_unique<UnaryExpr>(op, std::move(rightExpr));
+        auto right = unary();
+        return std::make_unique<UnaryExpr>(op, std::move(right));
     }
-    // Если никакого унарного нет — сразу уходим на primary()
     return primary();
 }
 
-std::unique_ptr<Expr> Parser::primary() {
-    while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON)) {}
+std::unique_ptr<Expr> Parser::primary()
+{
+    while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON) || match(TokenType::COMMA))
+    {
+    }
 
-    if (match(TokenType::FUNCTION)) {
-        need(TokenType::LEFT_PAREN, "(");
+    if (match(TokenType::FUNCTION))
+    {
+        need(TokenType::LEFT_PAREN, "expect '(' after 'function'");
         std::vector<std::string> params;
-        if (!check(TokenType::RIGHT_PAREN)) {
-            do {
-                params.push_back(need(TokenType::IDENTIFIER, "param").lexeme);
+        if (!check(TokenType::RIGHT_PAREN))
+        {
+            do
+            {
+                params.push_back(need(TokenType::IDENTIFIER, "expect parameter").lexeme);
             } while (match(TokenType::COMMA));
         }
-        need(TokenType::RIGHT_PAREN, ")");
-
+        need(TokenType::RIGHT_PAREN, "expect ')'");
         auto body = block();
-
-        need(TokenType::FUNCTION, "function");
-
-        std::unique_ptr<Expr> base = 
-            std::make_unique<FunctionExpr>(std::move(params), std::move(body));
-
-        for (;;) {
-            if (match(TokenType::LEFT_PAREN)) {
+        need(TokenType::FUNCTION, "expect 'function' after function body");
+        std::unique_ptr<Expr> base = std::make_unique<FunctionExpr>(std::move(params), std::move(body));
+        for (;;)
+        {
+            if (match(TokenType::LEFT_PAREN))
+            {
                 base = finishCall(std::move(base));
             }
-            else if (match(TokenType::LEFT_BRACKET)) {
+            else if (match(TokenType::LEFT_BRACKET))
+            {
                 auto idxExpr = expr();
-                need(TokenType::RIGHT_BRACKET, "]");
+                need(TokenType::RIGHT_BRACKET, "expect ']'");
                 base = std::make_unique<IndexExpr>(std::move(base), std::move(idxExpr));
             }
-            else {
+            else
+            {
                 break;
             }
         }
         return base;
     }
 
-    if (match(TokenType::NUMBER)) {
+    if (match(TokenType::NUMBER))
+    {
         return std::make_unique<LiteralExpr>(std::stod(prev().lexeme));
     }
-    if (match(TokenType::STRING)) {
+    if (match(TokenType::STRING))
+    {
         return std::make_unique<LiteralExpr>(prev().lexeme);
     }
-    if (match(TokenType::TRUE)) {
+    if (match(TokenType::TRUE))
+    {
         return std::make_unique<LiteralExpr>(true);
     }
-    if (match(TokenType::FALSE)) {
+    if (match(TokenType::FALSE))
+    {
         return std::make_unique<LiteralExpr>(false);
     }
-    if (match(TokenType::NIL)) {
+    if (match(TokenType::NIL))
+    {
         return std::make_unique<LiteralExpr>();
     }
 
     std::unique_ptr<Expr> base;
-    if (match(TokenType::IDENTIFIER)) {
+    if (match(TokenType::IDENTIFIER))
+    {
         base = std::make_unique<VariableExpr>(prev().lexeme);
     }
-    else if (match(TokenType::LEFT_BRACKET)) {
+    else if (match(TokenType::LEFT_BRACKET))
+    {
         std::vector<std::unique_ptr<Expr>> elements;
-        if (!check(TokenType::RIGHT_BRACKET)) {
+        if (!check(TokenType::RIGHT_BRACKET))
+        {
             elements.push_back(expr());
-            while (match(TokenType::COMMA)) {
-                while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON)) { }
+            while (match(TokenType::COMMA))
+            {
+                while (match(TokenType::NEWLINE) || match(TokenType::SEMICOLON) || match(TokenType::COMMA))
+                {
+                }
                 if (check(TokenType::RIGHT_BRACKET))
                     break;
                 elements.push_back(expr());
             }
         }
-        need(TokenType::RIGHT_BRACKET, "]");
+        need(TokenType::RIGHT_BRACKET, "expect ']'");
         base = std::make_unique<ListExpr>(std::move(elements));
     }
-    else if (match(TokenType::LEFT_PAREN)) {
+    else if (match(TokenType::LEFT_PAREN))
+    {
         auto inner = expr();
-        need(TokenType::RIGHT_PAREN, ")");
+        need(TokenType::RIGHT_PAREN, "expect ')'");
         base = std::move(inner);
     }
-    else {
+    else
+    {
         throw std::runtime_error("unexpected token");
     }
 
-    for (;;) {
-        if (match(TokenType::LEFT_PAREN)) {
+    for (;;)
+    {
+        if (match(TokenType::LEFT_PAREN))
+        {
             base = finishCall(std::move(base));
         }
-        else if (match(TokenType::LEFT_BRACKET)) {
+        else if (match(TokenType::LEFT_BRACKET))
+        {
             auto idxExpr = expr();
-            need(TokenType::RIGHT_BRACKET, "]");
+            need(TokenType::RIGHT_BRACKET, "expect ']'");
             base = std::make_unique<IndexExpr>(std::move(base), std::move(idxExpr));
         }
-        else {
+        else
+        {
             break;
         }
     }
-
     return base;
 }
 
@@ -722,14 +748,14 @@ std::unique_ptr<Expr> Parser::finishCall(std::unique_ptr<Expr> callee)
     if (!check(TokenType::RIGHT_PAREN))
     {
         do
+        {
             args.push_back(expr());
-        while (match(TokenType::COMMA));
+        } while (match(TokenType::COMMA));
     }
-    need(TokenType::RIGHT_PAREN, ")");
+    need(TokenType::RIGHT_PAREN, "expect ')'");
     return std::make_unique<CallExpr>(std::move(callee), std::move(args));
 }
 
-// ────────────────────── Runtime helpers ───────────────
 static std::istream *g_in = nullptr;
 static std::ostream *g_out = nullptr;
 static std::unordered_map<std::string, Value> globals;
@@ -769,20 +795,16 @@ static void regBuiltins()
     if (!builtins.empty())
         return;
 
-    // 1) print, println, read, lower, upper, split, join, replace остаются без изменений
     builtins["print"] = [](const std::vector<Value> &a) -> Value
     {
-        // Если вызвали print() без аргументов — просто возвращаемся
         if (a.empty())
             return Value(0.0);
 
-        // Печатаем первый аргумент
         printVal(a[0]);
 
-        // Для всех последующих допечатываем через пробел (или без, как тебе нужно)
         for (size_t i = 1; i < a.size(); ++i)
         {
-            *g_out << " "; // или другой разделитель, если нужно
+            *g_out << " ";
             printVal(a[i]);
         }
 
@@ -834,13 +856,35 @@ static void regBuiltins()
     };
     builtins["join"] = [](const std::vector<Value> &a) -> Value
     {
-        const auto &listPtr = std::get<List>(a[0]); // shared_ptr<RawList>
+        const auto &listPtr = std::get<List>(a[0]);
         std::string delim = a.size() > 1 ? std::get<std::string>(a[1]) : "";
         std::ostringstream ss;
+
         for (size_t i = 0; i < listPtr->size(); ++i)
         {
             const Value &el = *(*listPtr)[i];
-            ss << std::get<std::string>(el);
+
+            if (std::holds_alternative<double>(el))
+            {
+                double d = std::get<double>(el);
+                if (std::trunc(d) == d)
+                {
+                    ss << static_cast<long long>(d);
+                }
+                else
+                {
+                    ss << d;
+                }
+            }
+            else if (std::holds_alternative<std::string>(el))
+            {
+                ss << std::get<std::string>(el);
+            }
+            else
+            {
+                throw RuntimeError{"join: unsupported element type"};
+            }
+
             if (i + 1 != listPtr->size())
                 ss << delim;
         }
@@ -859,8 +903,6 @@ static void regBuiltins()
         }
         return Value(s);
     };
-
-    // 2) len — теперь проверяем, либо строку, либо List
     builtins["len"] = [](const std::vector<Value> &a) -> Value
     {
         if (std::holds_alternative<std::string>(a[0]))
@@ -869,7 +911,7 @@ static void regBuiltins()
         }
         else if (std::holds_alternative<List>(a[0]))
         {
-            auto listPtr = std::get<List>(a[0]); // shared_ptr<RawList>
+            auto listPtr = std::get<List>(a[0]);
             return Value(static_cast<double>(listPtr->size()));
         }
         else
@@ -877,13 +919,33 @@ static void regBuiltins()
             throw RuntimeError{"len: unsupported type"};
         }
     };
-
-    // 3) range — возвращаем shared_ptr<RawList>
     builtins["range"] = [](const std::vector<Value> &a) -> Value
     {
-        double start = std::get<double>(a[0]);
-        double stop = std::get<double>(a[1]);
-        double step = a.size() > 2 ? std::get<double>(a[2]) : 1.0;
+        double start, stop, step;
+        if (a.size() == 1)
+        {
+            if (!std::holds_alternative<double>(a[0]))
+                throw RuntimeError{"range: expected numeric argument"};
+            start = 0.0;
+            stop = std::get<double>(a[0]);
+            step = 1.0;
+        }
+        else if (a.size() >= 2)
+        {
+            if (!std::holds_alternative<double>(a[0]) || !std::holds_alternative<double>(a[1]))
+                throw RuntimeError{"range: expected numeric arguments"};
+            start = std::get<double>(a[0]);
+            stop = std::get<double>(a[1]);
+            step = (a.size() > 2
+                        ? (std::holds_alternative<double>(a[2]) ? std::get<double>(a[2])
+                                                                : throw RuntimeError{"range: expected numeric step"})
+                        : 1.0);
+        }
+        else
+        {
+            throw RuntimeError{"range: expected at least one argument"};
+        }
+
         auto raw = std::make_shared<RawList>();
         if (step != 0.0)
         {
@@ -904,20 +966,16 @@ static void regBuiltins()
         }
         return Value(raw);
     };
-
-    // 4) push — модифицируем «по ссылке»
     builtins["push"] = [](const std::vector<Value> &a) -> Value
     {
         if (!std::holds_alternative<List>(a[0]))
         {
             throw RuntimeError{"push: first argument is not a list"};
         }
-        auto listPtr = std::get<List>(a[0]); // shared_ptr<RawList>
+        auto listPtr = std::get<List>(a[0]);
         listPtr->push_back(std::make_shared<Value>(a[1]));
         return Value(listPtr);
     };
-
-    // 5) pop — удаляем последний элемент
     builtins["pop"] = [](const std::vector<Value> &a) -> Value
     {
         if (!std::holds_alternative<List>(a[0]))
@@ -929,13 +987,10 @@ static void regBuiltins()
         {
             throw RuntimeError{"pop: cannot pop from empty list"};
         }
-        // Берём значение последнего элемента
         Value result = *listPtr->back();
         listPtr->pop_back();
         return result;
     };
-
-    // 6) insert — вставляем в указанную позицию
     builtins["insert"] = [](const std::vector<Value> &a) -> Value
     {
         if (!std::holds_alternative<List>(a[0]) || !std::holds_alternative<double>(a[1]))
@@ -952,8 +1007,6 @@ static void regBuiltins()
                         std::make_shared<Value>(a[2]));
         return Value(listPtr);
     };
-
-    // 7) remove — удаляем по индексу и возвращаем старое значение
     builtins["remove"] = [](const std::vector<Value> &a) -> Value
     {
         if (!std::holds_alternative<List>(a[0]) || !std::holds_alternative<double>(a[1]))
@@ -970,8 +1023,6 @@ static void regBuiltins()
         listPtr->erase(listPtr->begin() + idx);
         return removed;
     };
-
-    // 8) sort — сортируем «на месте»; кидаем, если смешанные типы
     builtins["sort"] = [](const std::vector<Value> &a) -> Value
     {
         if (!std::holds_alternative<List>(a[0]))
@@ -979,7 +1030,6 @@ static void regBuiltins()
             throw RuntimeError{"sort: first argument is not a list"};
         }
         auto listPtr = std::get<List>(a[0]);
-        // Проверяем, все ли числа или все ли строки
         bool all_num = std::all_of(listPtr->begin(), listPtr->end(),
                                    [](auto &p)
                                    { return std::holds_alternative<double>(*p); });
@@ -990,7 +1040,6 @@ static void regBuiltins()
         {
             throw RuntimeError{"sort: list contains mixed or unsupported types"};
         }
-        // Сортируем
         std::sort(
             listPtr->begin(),
             listPtr->end(),
@@ -1003,34 +1052,28 @@ static void regBuiltins()
             });
         return Value(listPtr);
     };
-
-    // 9) stacktrace (если нужно, можно оставить пустую реализацию)
     builtins["stacktrace"] = [](const std::vector<Value> &) -> Value
     {
-        return Value(std::make_shared<RawList>()); // пустой список
+        return Value(std::make_shared<RawList>());
     };
-
     builtins["abs"] = [](const std::vector<Value> &a) -> Value
     {
         if (a.size() != 1 || !std::holds_alternative<double>(a[0]))
             throw RuntimeError{"abs: expected one numeric argument"};
         return Value(std::fabs(std::get<double>(a[0])));
     };
-
     builtins["ceil"] = [](const std::vector<Value> &a) -> Value
     {
         if (a.size() != 1 || !std::holds_alternative<double>(a[0]))
             throw RuntimeError{"ceil: expected one numeric argument"};
         return Value(std::ceil(std::get<double>(a[0])));
     };
-
     builtins["floor"] = [](const std::vector<Value> &a) -> Value
     {
         if (a.size() != 1 || !std::holds_alternative<double>(a[0]))
             throw RuntimeError{"floor: expected one numeric argument"};
         return Value(std::floor(std::get<double>(a[0])));
     };
-
     builtins["round"] = [](const std::vector<Value> &a) -> Value
     {
         if (a.size() != 1 || !std::holds_alternative<double>(a[0]))
@@ -1045,7 +1088,6 @@ static void regBuiltins()
             return Value(std::ceil(v - 0.5));
         }
     };
-
     builtins["sqrt"] = [](const std::vector<Value> &a) -> Value
     {
         if (a.size() != 1 || !std::holds_alternative<double>(a[0]))
@@ -1055,7 +1097,6 @@ static void regBuiltins()
             throw RuntimeError{"sqrt: negative argument"};
         return Value(std::sqrt(v));
     };
-
     builtins["rnd"] = [](const std::vector<Value> &a) -> Value
     {
         if (a.size() != 1 || !std::holds_alternative<double>(a[0]))
@@ -1065,7 +1106,6 @@ static void regBuiltins()
             return Value(0.0);
         return Value(static_cast<double>(std::rand() % n));
     };
-
     builtins["parse_num"] = [](const std::vector<Value> &a) -> Value
     {
         if (a.size() != 1 || !std::holds_alternative<std::string>(a[0]))
@@ -1074,10 +1114,9 @@ static void regBuiltins()
         char *endptr = nullptr;
         double x = std::strtod(s.c_str(), &endptr);
         if (endptr == s.c_str() || *endptr != '\0')
-            return Value(); // nil
+            return Value();
         return Value(x);
     };
-
     builtins["to_string"] = [](const std::vector<Value> &a) -> Value
     {
         if (a.size() != 1 || !std::holds_alternative<double>(a[0]))
@@ -1086,7 +1125,6 @@ static void regBuiltins()
     };
 }
 
-// fwd-decls
 static Value eval(const Expr *e);
 static void exec(const Stmt *s);
 static void execBlock(const BlockStmt *b)
@@ -1111,25 +1149,21 @@ static double truthy(const Value &v)
     }
     if (std::holds_alternative<List>(v))
     {
-        // Теперь List — это shared_ptr<RawList>, поэтому проверяем через ->
         auto listPtr = std::get<List>(v);
         return (!listPtr->empty()) ? 1.0 : 0.0;
     }
     return 1.0;
 }
 
-// ────────────────────── eval(expr) — main ─────────────
 static Value eval(const Expr *e)
 {
-    // variables
     if (auto v = dynamic_cast<const VariableExpr *>(e))
     {
         auto it = globals.find(v->name);
         if (it == globals.end())
-            return Value(); // nil
+            return Value();
         return it->second;
     }
-    // literals
     if (auto v = dynamic_cast<const LiteralExpr *>(e))
     {
         switch (v->kind)
@@ -1144,49 +1178,32 @@ static Value eval(const Expr *e)
             return Value(v->str);
         }
     }
-    // list
     if (auto v = dynamic_cast<const ListExpr *>(e))
     {
-        // Создаём shared_ptr на реальный вектор
         auto raw = std::make_shared<RawList>();
-
-        // Заполняем каждый элемент: eval(el) даёт Value, оборачиваем в shared_ptr<Value>
         for (auto &el : v->elems)
         {
             Value elemValue = eval(el.get());
             raw->push_back(std::make_shared<Value>(std::move(elemValue)));
         }
-
-        // Возвращаем Value, внутри которого List = shared_ptr<RawList>
         return Value(raw);
     }
-    // index
     if (auto v = dynamic_cast<const IndexExpr *>(e))
     {
-        // Сначала вычисляем «контейнер» и «индекс»
         Value objV = eval(v->obj.get());
         Value idxV = eval(v->idx.get());
-
-        // Проверяем, что objV — именно List (shared_ptr<RawList>), а idxV — число
         if (!std::holds_alternative<List>(objV) || !std::holds_alternative<double>(idxV))
         {
             throw RuntimeError{"Indexing: first argument is not a list or second is not a number."};
         }
-
-        // Берём сам shared_ptr<RawList>
         auto listPtr = std::get<List>(objV);
         size_t i = static_cast<size_t>(std::get<double>(idxV));
-
-        // Проверяем выход за границы
         if (i >= listPtr->size())
         {
             throw RuntimeError{"Indexing: index out of bounds."};
         }
-
-        // Возвращаем копию Value, на который указывает listPtr->at(i)
         return *(*listPtr)[i];
     }
-    // unary
     if (auto v = dynamic_cast<const UnaryExpr *>(e))
     {
         std::cerr << "[DBG] eval: got UnaryExpr with op = " << static_cast<int>(v->op) << "\n";
@@ -1203,12 +1220,11 @@ static Value eval(const Expr *e)
             throw RuntimeError{"G"};
         }
     }
-    // assignments (+ compound)
     if (auto b = dynamic_cast<const BinaryExpr *>(e))
     {
         switch (b->op)
         {
-        case TokenType::EQUAL: // простое присваивание
+        case TokenType::EQUAL:
         case TokenType::PLUS_EQUAL:
         case TokenType::MINUS_EQUAL:
         case TokenType::STAR_EQUAL:
@@ -1223,12 +1239,12 @@ static Value eval(const Expr *e)
             Value rhs = eval(b->right.get());
 
             if (b->op == TokenType::EQUAL)
-            { // обычное =
+            {
                 globals[name] = rhs;
                 return rhs;
             }
 
-            auto it = globals.find(name); // compound-assign: переменная обязана существовать
+            auto it = globals.find(name);
             if (it == globals.end())
                 throw RuntimeError{"I"};
             if (!std::holds_alternative<double>(rhs) ||
@@ -1266,7 +1282,6 @@ static Value eval(const Expr *e)
         default:
             break;
         }
-        // остальные бинарные
         auto needNum = [](const Value &v) -> double
         {
             if (!std::holds_alternative<double>(v))
@@ -1284,10 +1299,8 @@ static Value eval(const Expr *e)
             throw RuntimeError{"PLUS: incompatible types"};
 
         case TokenType::STAR:
-            /* num * num */
             if (std::holds_alternative<double>(lhs) && std::holds_alternative<double>(rhs))
                 return Value(std::get<double>(lhs) * std::get<double>(rhs));
-            /* str * num */
             if (std::holds_alternative<std::string>(lhs) && std::holds_alternative<double>(rhs))
             {
                 int n = static_cast<int>(std::get<double>(rhs));
@@ -1300,7 +1313,6 @@ static Value eval(const Expr *e)
                     out += str;
                 return Value(out);
             }
-            /* num * str */
             if (std::holds_alternative<double>(lhs) && std::holds_alternative<std::string>(rhs))
             {
                 int n = static_cast<int>(std::get<double>(lhs));
@@ -1334,8 +1346,16 @@ static Value eval(const Expr *e)
         case TokenType::CARET:
             return Value(std::pow(needNum(lhs), needNum(rhs)));
         case TokenType::EQUAL_EQUAL:
+            if (std::holds_alternative<std::string>(lhs) && std::holds_alternative<std::string>(rhs))
+            {
+                return Value(std::get<std::string>(lhs) == std::get<std::string>(rhs) ? 1.0 : 0.0);
+            }
             return Value(needNum(lhs) == needNum(rhs) ? 1.0 : 0.0);
         case TokenType::BANG_EQUAL:
+            if (std::holds_alternative<std::string>(lhs) && std::holds_alternative<std::string>(rhs))
+            {
+                return Value(std::get<std::string>(lhs) != std::get<std::string>(rhs) ? 1.0 : 0.0);
+            }
             return Value(needNum(lhs) != needNum(rhs) ? 1.0 : 0.0);
         case TokenType::LESS:
             return Value(needNum(lhs) < needNum(rhs) ? 1.0 : 0.0);
@@ -1349,23 +1369,14 @@ static Value eval(const Expr *e)
             return Value(truthy(lhs) && truthy(rhs) ? 1.0 : 0.0);
         case TokenType::OR:
             return Value(truthy(lhs) || truthy(rhs) ? 1.0 : 0.0);
-            // case TokenType::NEWLINE:
-            // case TokenType::SEMICOLON:
-            //     return rhs;
-            // case TokenType::IF:
-            //     return rhs;
-
         default:
             throw RuntimeError("unsupported operator");
         }
     }
-    // function literal
     if (auto v = dynamic_cast<const FunctionExpr *>(e))
         return Value(std::make_shared<Function>(v->params, v->body.get()));
-    // call
     if (auto v = dynamic_cast<const CallExpr *>(e))
     {
-        // built-ins by name
         if (auto id = dynamic_cast<const VariableExpr *>(v->callee.get()))
         {
             auto it = builtins.find(id->name);
@@ -1384,7 +1395,6 @@ static Value eval(const Expr *e)
         if (fn->params.size() != v->args.size())
             throw RuntimeError{"N"};
 
-        // Сохраняем старые значения каждого именованного параметра
         std::unordered_map<std::string, Value> saved;
         for (auto &p : fn->params)
         {
@@ -1395,7 +1405,6 @@ static Value eval(const Expr *e)
             }
         }
 
-        // Устанавливаем новые локальные переменные
         for (size_t i = 0; i < fn->params.size(); ++i)
         {
             globals[fn->params[i]] = eval(v->args[i].get());
@@ -1411,7 +1420,6 @@ static Value eval(const Expr *e)
             ret = r.v;
         }
 
-        // Восстанавливаем старые значения, но сохраняем всё, что добавлено внутри функции
         for (auto &p : fn->params)
         {
             if (saved.find(p) != saved.end())
@@ -1429,7 +1437,6 @@ static Value eval(const Expr *e)
     throw RuntimeError{"P"};
 }
 
-// ────────────────────── exec(stmt) ───────────────
 static void exec(const Stmt *s)
 {
     if (auto b = dynamic_cast<const BlockStmt *>(s))
@@ -1480,15 +1487,12 @@ static void exec(const Stmt *s)
         Value iv = eval(f->iterable.get());
         if (!std::holds_alternative<List>(iv))
         {
-            throw RuntimeError{"Q"}; // «итерируемый объект не список»
+            throw RuntimeError{"Q"};
         }
 
-        // Берём shared_ptr<RawList> из Value
         auto listPtr = std::get<List>(iv);
-        // Итерируемся не по самому shared_ptr, а по *listPtr
         for (auto &el_ptr : *listPtr)
         {
-            // el_ptr — это shared_ptr<Value>, поэтому разворачиваем в Value
             globals[f->var] = *el_ptr;
 
             try
@@ -1517,7 +1521,7 @@ static void exec(const Stmt *s)
         return;
     }
 }
-// ────────────────────── interpret — entry point ─────
+
 bool interpret(std::istream &in, std::ostream &out)
 {
     g_in = &in;
@@ -1531,14 +1535,6 @@ bool interpret(std::istream &in, std::ostream &out)
     try
     {
         auto tokens = Lexer(src).tokenize();
-        // ====== ВЫВОД ТЕКЕНОВ В STDERR ======
-        std::cerr << "=== Tokens: ===\n";
-        for (auto &tk : tokens)
-        {
-            std::cerr << "  [" << static_cast<int>(tk.type)
-                      << "] \"" << tk.lexeme << "\" (line " << tk.line << ")\n";
-        }
-        std::cerr << "===============\n";
         Parser P(tokens);
         auto prog = P.parse();
         for (auto &st : prog)
