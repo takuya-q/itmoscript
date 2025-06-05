@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <optional>
 
+
+
 RuntimeError::RuntimeError(const std::string &msg)
     : message(msg)
 {
@@ -861,6 +863,7 @@ static std::ostream *g_out = nullptr;
 static std::unordered_map<std::string, Value> globals;
 using Builtin = std::function<Value(const std::vector<Value> &)>;
 static std::unordered_map<std::string, Builtin> builtins;
+static std::vector<std::string> callStack;
 
 static Value eval(const Expr *e);
 static void exec(const Stmt *s);
@@ -1303,6 +1306,19 @@ static void regBuiltins()
             throw RuntimeError{"to_string: expected one numeric argument"};
         return Value(std::to_string(std::get<double>(a[0])));
     };
+    builtins["stacktrace"] = [](const std::vector<Value> &args) -> Value
+    {
+        if (!args.empty())
+            throw RuntimeError{"stacktrace() takes no arguments"};
+
+        auto resultList = std::make_shared<RawList>();
+        for (const auto &funcName : callStack)
+        {
+            auto cell = std::make_shared<Value>(funcName);
+            resultList->push_back(cell);
+        }
+        return Value(resultList);
+    };
 }
 
 static double truthy(const Value &v)
@@ -1742,13 +1758,41 @@ static Value eval(const Expr *e)
             return Value(1.0);
         }
         case TokenType::LESS:
+            if (std::holds_alternative<std::string>(lhs) && std::holds_alternative<std::string>(rhs))
+            {
+                const auto &s1 = std::get<std::string>(lhs);
+                const auto &s2 = std::get<std::string>(rhs);
+                return Value((s1 < s2) ? 1.0 : 0.0);
+            }
             return Value(needNum(lhs) < needNum(rhs) ? 1.0 : 0.0);
+
         case TokenType::LESS_EQUAL:
+            if (std::holds_alternative<std::string>(lhs) && std::holds_alternative<std::string>(rhs))
+            {
+                const auto &s1 = std::get<std::string>(lhs);
+                const auto &s2 = std::get<std::string>(rhs);
+                return Value((s1 <= s2) ? 1.0 : 0.0);
+            }
             return Value(needNum(lhs) <= needNum(rhs) ? 1.0 : 0.0);
+
         case TokenType::GREATER:
+            if (std::holds_alternative<std::string>(lhs) && std::holds_alternative<std::string>(rhs))
+            {
+                const auto &s1 = std::get<std::string>(lhs);
+                const auto &s2 = std::get<std::string>(rhs);
+                return Value((s1 > s2) ? 1.0 : 0.0);
+            }
             return Value(needNum(lhs) > needNum(rhs) ? 1.0 : 0.0);
+
         case TokenType::GREATER_EQUAL:
+            if (std::holds_alternative<std::string>(lhs) && std::holds_alternative<std::string>(rhs))
+            {
+                const auto &s1 = std::get<std::string>(lhs);
+                const auto &s2 = std::get<std::string>(rhs);
+                return Value((s1 >= s2) ? 1.0 : 0.0);
+            }
             return Value(needNum(lhs) >= needNum(rhs) ? 1.0 : 0.0);
+
         case TokenType::AND:
             return Value(truthy(lhs) && truthy(rhs) ? 1.0 : 0.0);
         case TokenType::OR:
@@ -1772,6 +1816,7 @@ static Value eval(const Expr *e)
                 return it->second(av);
             }
         }
+
         Value cv = eval(v->callee.get());
         if (!std::holds_alternative<std::shared_ptr<Function>>(cv))
             throw RuntimeError{"M"};
@@ -1788,11 +1833,21 @@ static Value eval(const Expr *e)
                 saved[p] = it2->second;
             }
         }
-
         for (size_t i = 0; i < fn->params.size(); ++i)
         {
             globals[fn->params[i]] = eval(v->args[i].get());
         }
+
+        std::string funcName;
+        if (auto id2 = dynamic_cast<const VariableExpr *>(v->callee.get()))
+        {
+            funcName = id2->name;
+        }
+        else
+        {
+            funcName = "<anonymous>";
+        }
+        callStack.push_back(funcName);
 
         Value ret;
         try
@@ -1803,6 +1858,7 @@ static Value eval(const Expr *e)
         {
             ret = r.v;
         }
+        callStack.pop_back();
 
         for (auto &p : fn->params)
         {

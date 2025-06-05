@@ -1,14 +1,22 @@
 #include <gtest/gtest.h>
 #include <sstream>
+#include<string>
 #include "interpreter.h"
 
-static std::string RunIS(const std::string &code)
+static std::string RunIS(const std::string &code, bool &ok)
 {
     std::istringstream in(code);
     std::ostringstream out;
-    bool ok = interpret(in, out);
+    ok = interpret(in, out);
     return out.str();
 }
+
+static std::string RunIS(const std::string &code)
+{
+    bool ok;
+    return RunIS(code, ok);
+}
+
 
 static std::string runAndCapture(const std::string &code)
 {
@@ -184,4 +192,60 @@ print(s[:])
         ""
         "";
     EXPECT_EQ(runScript(script3), expected3);
+}
+
+TEST(EdgeCaseSuite, EmptyProgram)
+{
+    std::istringstream in("");
+    std::ostringstream out;
+    EXPECT_TRUE(interpret(in, out));
+    EXPECT_TRUE(out.str().empty());
+}
+
+TEST(EdgeCaseSuite, DivisionByZero)
+{
+    bool ok;
+    std::string out = RunIS("print(1 / 0)", ok);
+    EXPECT_FALSE(ok);
+    EXPECT_TRUE(out.rfind("EXCEPTION:", 0) == 0);
+
+    out = RunIS("print(1 % 0)", ok);
+    EXPECT_FALSE(ok);
+    EXPECT_TRUE(out.rfind("EXCEPTION:", 0) == 0);
+}
+
+TEST(EdgeCaseSuite, FractionalRepeatString)
+{
+    bool ok;
+    std::string out = RunIS("x = \"ab\" * 2.5", ok);
+    EXPECT_FALSE(ok);
+    EXPECT_TRUE(out.rfind("EXCEPTION:", 0) == 0);
+}
+
+TEST(EdgeCaseSuite, FractionalRepeatList)
+{
+    bool ok;
+    std::string out = RunIS("x = [1] * 2.1", ok);
+    EXPECT_FALSE(ok);
+    EXPECT_TRUE(out.rfind("EXCEPTION:", 0) == 0);
+}
+
+TEST(EdgeCaseSuite, AndEvaluatesBothSides)
+{
+    EXPECT_EQ(RunIS("print(0 and (print(7)))"), "70");
+}
+
+TEST(EdgeCaseSuite, OrEvaluatesBothSides)
+{
+    EXPECT_EQ(RunIS("print(1 or (print(9)))"), "91");
+}
+
+TEST(EdgeCaseSuite, ParseNumInvalid)
+{
+    EXPECT_EQ(RunIS("print(parse_num(\"abc\"))"), "nil");
+}
+
+TEST(EdgeCaseSuite, IfScopeLeak)
+{
+    EXPECT_EQ(RunIS("x = 1; if true then x = 2 end if; print(x)"), "2");
 }
