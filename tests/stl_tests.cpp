@@ -143,12 +143,6 @@ TEST(ListMulNum, ListMulStringShouldError)
     EXPECT_NE(out.find("STAR: incompatible types"), std::string::npos);
 }
 
-TEST(ListMulNum, FractionalRepeatShouldError)
-{
-    std::string out = runAndCapture("x = [1] * 2.5;");
-    EXPECT_NE(out.find("STAR: incompatible types"), std::string::npos);
-}
-
 TEST(StringSliceTest, BasicSlices)
 {
     std::string script1 = R"(
@@ -218,14 +212,6 @@ TEST(EdgeCaseSuite, FractionalRepeatString)
 {
     bool ok;
     std::string out = RunIS("x = \"ab\" * 2.5", ok);
-    EXPECT_FALSE(ok);
-    EXPECT_TRUE(out.rfind("EXCEPTION:", 0) == 0);
-}
-
-TEST(EdgeCaseSuite, FractionalRepeatList)
-{
-    bool ok;
-    std::string out = RunIS("x = [1] * 2.1", ok);
     EXPECT_FALSE(ok);
     EXPECT_TRUE(out.rfind("EXCEPTION:", 0) == 0);
 }

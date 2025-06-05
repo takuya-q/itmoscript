@@ -311,4 +311,49 @@ struct Value : ValueVar
     using ValueVar::ValueVar;
 };
 
+class Environment {
+public:
+
+explicit Environment(std::shared_ptr<Environment> parent = nullptr)
+        : parent(std::move(parent)) {}
+        
+    void define(const std::string &name, const Value &val) {
+        values[name] = val;
+    }
+
+    Value get(const std::string &name) const {
+        auto it = values.find(name);
+        if (it != values.end())
+            return it->second;
+        if (parent)
+            return parent->get(name);
+        return Value();
+    }
+
+    void assign(const std::string &name, const Value &val) {
+        if (values.find(name) != values.end()) {
+            values[name] = val;
+            return;
+        }
+        if (parent) {
+            parent->assign(name, val);
+            return;
+        }
+        values[name] = val;
+    }
+
+    bool has(const std::string &name) const {
+        if (values.find(name) != values.end())
+            return true;
+        if (parent)
+            return parent->has(name);
+        return false;
+    }
+
+    std::shared_ptr<Environment> parent;
+
+private:
+    std::unordered_map<std::string, Value> values;
+};
+
 bool interpret(std::istream &in, std::ostream &out);

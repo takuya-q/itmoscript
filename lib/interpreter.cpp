@@ -7,7 +7,27 @@
 #include <algorithm>
 #include <optional>
 
+static List repeatList(const List &src, double times)
+{
+    if (times < 0.0)
+        throw RuntimeError("list repetition: negative factor");
 
+    auto dst = std::make_shared<RawList>();
+
+    std::size_t full = static_cast<std::size_t>(std::floor(times));
+    double frac = times - full;
+
+    for (std::size_t i = 0; i < full; ++i)
+        dst->insert(dst->end(), src->begin(), src->end());
+
+    if (frac > 0.0 && !src->empty())
+    {
+        std::size_t part = static_cast<std::size_t>(std::round(frac * src->size()));
+        part = std::min(part, src->size());
+        dst->insert(dst->end(), src->begin(), src->begin() + part);
+    }
+    return dst;
+}
 
 RuntimeError::RuntimeError(const std::string &msg)
     : message(msg)
@@ -681,7 +701,8 @@ std::unique_ptr<Expr> Parser::power()
 
 std::unique_ptr<Expr> Parser::unary()
 {
-    if (match(TokenType::NOT) || match(TokenType::BANG) || match(TokenType::MINUS))
+    if (match(TokenType::NOT) || match(TokenType::BANG) ||
+        match(TokenType::MINUS) || match(TokenType::PLUS))
     {
         TokenType op = prev().type;
         auto right = unary();
@@ -860,7 +881,8 @@ std::unique_ptr<Expr> Parser::finishCall(std::unique_ptr<Expr> callee)
 
 static std::istream *g_in = nullptr;
 static std::ostream *g_out = nullptr;
-static std::unordered_map<std::string, Value> globals;
+static std::shared_ptr<Environment> globals_env;
+static std::shared_ptr<Environment> env;
 using Builtin = std::function<Value(const std::vector<Value> &)>;
 static std::unordered_map<std::string, Builtin> builtins;
 static std::vector<std::string> callStack;
@@ -876,14 +898,12 @@ static void execBlock(const BlockStmt *b)
 
 static void printVal(const Value &v)
 {
-    // 1) nil
     if (std::holds_alternative<std::monostate>(v))
     {
         *g_out << "nil";
         return;
     }
 
-    // 2) число
     if (std::holds_alternative<double>(v))
     {
         double d = std::get<double>(v);
@@ -894,7 +914,6 @@ static void printVal(const Value &v)
         return;
     }
 
-    // 3) строка
     if (std::holds_alternative<std::string>(v))
     {
         const auto &s = std::get<std::string>(v);
@@ -905,14 +924,12 @@ static void printVal(const Value &v)
         return;
     }
 
-    // 4) список
     if (std::holds_alternative<List>(v))
     {
         auto lst = std::get<List>(v);
         *g_out << "[";
         for (size_t i = 0; i < lst->size(); ++i)
         {
-            // (*lst)[i] — это shared_ptr<Value>, разыменуем:
             printVal(*(*lst)[i]);
             if (i + 1 < lst->size())
                 *g_out << ", ";
@@ -921,48 +938,32 @@ static void printVal(const Value &v)
         return;
     }
 
-    // 5) функция
-    // В Value хранится std::shared_ptr<Function>
     auto fnPtr = std::get<std::shared_ptr<Function>>(v);
 
-    // 5.1) Если у функции нет параметров — вызываем её и печатаем результат
     if (fnPtr->params.empty())
     {
-        // Сохраним глобальные переменные параметров (их нет, но общий шаблон приведения вызова повторим)
-        // В данном случае params.empty() == true, значит мы не должны клонировать/globals менять,
-        // поскольку нет локальных имен, которые нужно сбросить или сохранить.
-        Value retVal;           // сюда положим результат
-        bool hasReturn = false; // флаг, что встретили return
+        Value retVal;
+        bool hasReturn = false;
 
         try
         {
-            // Выполняем тело функции
-            // execBlock кидает RetEx, если встретился return
             execBlock(fnPtr->body);
-
-            // Если execBlock завершился без броска RetEx, значит return не встречался —
-            // остаётся retVal = monostate (nil).
         }
         catch (RetEx &r)
         {
             hasReturn = true;
-            retVal = r.v; // r.v — это Value, который был передан в return
+            retVal = r.v;
         }
         catch (RuntimeError &err)
         {
-            // Если внутри функции при исполнении возник RuntimeError,
-            // просто выведем его сообщение и закончим
             *g_out << "EXCEPTION: " << err.what();
             return;
         }
 
-        // Теперь напечатаем retVal (либо nil, если return не использовался)
         printVal(retVal);
         return;
     }
 
-    // 5.2) Если у функции есть хотя бы один параметр — печатаем только её сигнатуру
-    //     как <fn(param1, param2, ...)>
     *g_out << "<fn(";
     for (size_t i = 0; i < fnPtr->params.size(); ++i)
     {
@@ -1235,7 +1236,7 @@ static void regBuiltins()
             });
         return Value(listPtr);
     };
-    builtins["stacktrace"] = [](const std::vector<Value> &) -> Value
+    builtins["stacktrace"] = [](const std::vector<Value> &a) -> Value
     {
         return Value(std::make_shared<RawList>());
     };
@@ -1347,10 +1348,7 @@ static Value eval(const Expr *e)
 {
     if (auto v = dynamic_cast<const VariableExpr *>(e))
     {
-        auto it = globals.find(v->name);
-        if (it == globals.end())
-            return Value();
-        return it->second;
+        return env->get(v->name);
     }
     if (auto v = dynamic_cast<const LiteralExpr *>(e))
     {
@@ -1480,18 +1478,19 @@ static Value eval(const Expr *e)
     }
     if (auto v = dynamic_cast<const UnaryExpr *>(e))
     {
-        std::cerr << "[DBG] eval: got UnaryExpr with op = " << static_cast<int>(v->op) << "\n";
         Value r = eval(v->right.get());
         double d = std::holds_alternative<double>(r) ? std::get<double>(r) : 0.0;
         switch (v->op)
         {
+        case TokenType::PLUS:
+            return r;
         case TokenType::MINUS:
             return Value(-d);
         case TokenType::BANG:
         case TokenType::NOT:
             return Value(truthy(r) ? 0.0 : 1.0);
         default:
-            throw RuntimeError{"G"};
+            throw RuntimeError{"Unary operator error: unsupported operator"};
         }
     }
     if (auto b = dynamic_cast<const BinaryExpr *>(e))
@@ -1508,26 +1507,26 @@ static Value eval(const Expr *e)
         {
             auto var = dynamic_cast<const VariableExpr *>(b->left.get());
             if (!var)
-                throw RuntimeError{"H"};
+                throw RuntimeError{"Assignment error: left-hand side must be a variable"};
             std::string name = var->name;
-            Value rhs = eval(b->right.get());
+            Value rhsVal = eval(b->right.get());
 
             if (b->op == TokenType::EQUAL)
             {
-                globals[name] = rhs;
-                return rhs;
+                env->define(name, rhsVal);
+                return rhsVal;
             }
 
-            auto it = globals.find(name);
-            if (it == globals.end())
-                throw RuntimeError{"I"};
-            if (!std::holds_alternative<double>(rhs) ||
-                !std::holds_alternative<double>(it->second))
-                throw RuntimeError{"J"};
+            Value oldVal = env->get(name);
+            if (!std::holds_alternative<double>(oldVal))
+                throw RuntimeError{"Compound-assignment: left operand is not a number"};
+            double lhs = std::get<double>(oldVal);
 
-            double lhs = std::get<double>(it->second),
-                   rd = std::get<double>(rhs),
-                   res = lhs;
+            if (!std::holds_alternative<double>(rhsVal))
+                throw RuntimeError{"Compound-assignment: right operand is not a number"};
+            double rd = std::get<double>(rhsVal);
+
+            double res = lhs;
             switch (b->op)
             {
             case TokenType::PLUS_EQUAL:
@@ -1540,26 +1539,32 @@ static Value eval(const Expr *e)
                 res = lhs * rd;
                 break;
             case TokenType::SLASH_EQUAL:
+                if (rd == 0.0)
+                    throw RuntimeError{"division by zero"};
                 res = lhs / rd;
                 break;
             case TokenType::PERCENT_EQUAL:
+                if (rd == 0.0)
+                    throw RuntimeError{"division by zero"};
                 res = std::fmod(lhs, rd);
                 break;
             case TokenType::CARET_EQUAL:
                 res = std::pow(lhs, rd);
                 break;
-            default:;
+            default:
+                break;
             }
-            it->second = Value(res);
+            env->assign(name, Value(res));
             return Value(res);
         }
         default:
             break;
         }
+
         auto needNum = [](const Value &v) -> double
         {
             if (!std::holds_alternative<double>(v))
-                throw RuntimeError{"K"};
+                throw RuntimeError{"Operand is not a number"};
             return std::get<double>(v);
         };
         Value lhs = eval(b->left.get()), rhs = eval(b->right.get());
@@ -1595,9 +1600,7 @@ static Value eval(const Expr *e)
                 const std::string &s = std::get<std::string>(lhs);
                 double raw = std::get<double>(rhs);
                 if (raw < 0 || std::floor(raw) != raw)
-                {
                     throw RuntimeError{"STAR: incompatible types"};
-                }
                 int n = static_cast<int>(raw);
                 std::string out;
                 out.reserve(s.size() * n);
@@ -1610,9 +1613,7 @@ static Value eval(const Expr *e)
                 double raw = std::get<double>(lhs);
                 const std::string &s = std::get<std::string>(rhs);
                 if (raw < 0 || std::floor(raw) != raw)
-                {
                     throw RuntimeError{"STAR: incompatible types"};
-                }
                 int n = static_cast<int>(raw);
                 std::string out;
                 out.reserve(s.size() * n);
@@ -1624,40 +1625,30 @@ static Value eval(const Expr *e)
             {
                 auto l = std::get<List>(lhs);
                 double raw = std::get<double>(rhs);
-                if (raw < 0 || std::floor(raw) != raw)
-                {
-                    throw RuntimeError{"STAR: incompatible types"};
-                }
+                if (std::holds_alternative<List>(lhs) && std::holds_alternative<double>(rhs))
+                    return Value(repeatList(std::get<List>(lhs),
+                                            std::get<double>(rhs)));
                 int count = static_cast<int>(raw);
                 auto newList = std::make_shared<RawList>();
                 newList->reserve(l->size() * count);
                 for (int i = 0; i < count; ++i)
-                {
                     for (auto &el : *l)
-                    {
                         newList->push_back(el);
-                    }
-                }
                 return Value(newList);
             }
             if (std::holds_alternative<double>(lhs) && std::holds_alternative<List>(rhs))
             {
                 double raw = std::get<double>(lhs);
                 auto l = std::get<List>(rhs);
-                if (raw < 0 || std::floor(raw) != raw)
-                {
-                    throw RuntimeError{"STAR: incompatible types"};
-                }
+                if (std::holds_alternative<double>(lhs) && std::holds_alternative<List>(rhs))
+                    return Value(repeatList(std::get<List>(rhs),
+                                            std::get<double>(lhs)));
                 int count = static_cast<int>(raw);
                 auto newList = std::make_shared<RawList>();
                 newList->reserve(l->size() * count);
                 for (int i = 0; i < count; ++i)
-                {
                     for (auto &el : *l)
-                    {
                         newList->push_back(el);
-                    }
-                }
                 return Value(newList);
             }
             throw RuntimeError{"STAR: incompatible types"};
@@ -1696,11 +1687,9 @@ static Value eval(const Expr *e)
             return Value(std::pow(needNum(lhs), needNum(rhs)));
         case TokenType::EQUAL_EQUAL:
         {
-            if (std::holds_alternative<std::monostate>(lhs) ||
-                std::holds_alternative<std::monostate>(rhs))
+            if (std::holds_alternative<std::monostate>(lhs) || std::holds_alternative<std::monostate>(rhs))
             {
-                bool eq = std::holds_alternative<std::monostate>(lhs) &&
-                          std::holds_alternative<std::monostate>(rhs);
+                bool eq = std::holds_alternative<std::monostate>(lhs) && std::holds_alternative<std::monostate>(rhs);
                 return Value(eq ? 1.0 : 0.0);
             }
             if (lhs.index() != rhs.index())
@@ -1728,11 +1717,9 @@ static Value eval(const Expr *e)
 
         case TokenType::BANG_EQUAL:
         {
-            if (std::holds_alternative<std::monostate>(lhs) ||
-                std::holds_alternative<std::monostate>(rhs))
+            if (std::holds_alternative<std::monostate>(lhs) || std::holds_alternative<std::monostate>(rhs))
             {
-                bool eq = std::holds_alternative<std::monostate>(lhs) &&
-                          std::holds_alternative<std::monostate>(rhs);
+                bool eq = std::holds_alternative<std::monostate>(lhs) && std::holds_alternative<std::monostate>(rhs);
                 return Value(eq ? 0.0 : 1.0);
             }
             if (lhs.index() != rhs.index())
@@ -1819,37 +1806,27 @@ static Value eval(const Expr *e)
 
         Value cv = eval(v->callee.get());
         if (!std::holds_alternative<std::shared_ptr<Function>>(cv))
-            throw RuntimeError{"M"};
+            throw RuntimeError{"Call error: tried to call a non-function value"};
         auto fn = std::get<std::shared_ptr<Function>>(cv);
         if (fn->params.size() != v->args.size())
-            throw RuntimeError{"N"};
+            throw RuntimeError{"Call error: wrong number of arguments"};
 
-        std::unordered_map<std::string, Value> saved;
-        for (auto &p : fn->params)
-        {
-            auto it2 = globals.find(p);
-            if (it2 != globals.end())
-            {
-                saved[p] = it2->second;
-            }
-        }
+        auto previous_env = env;
+        env = std::make_shared<Environment>(globals_env);
         for (size_t i = 0; i < fn->params.size(); ++i)
         {
-            globals[fn->params[i]] = eval(v->args[i].get());
+            Value argVal = eval(v->args[i].get());
+            env->define(fn->params[i], argVal);
         }
 
         std::string funcName;
         if (auto id2 = dynamic_cast<const VariableExpr *>(v->callee.get()))
-        {
             funcName = id2->name;
-        }
         else
-        {
             funcName = "<anonymous>";
-        }
         callStack.push_back(funcName);
 
-        Value ret;
+        Value ret = Value();
         try
         {
             execBlock(fn->body);
@@ -1860,21 +1837,10 @@ static Value eval(const Expr *e)
         }
         callStack.pop_back();
 
-        for (auto &p : fn->params)
-        {
-            if (saved.find(p) != saved.end())
-            {
-                globals[p] = saved[p];
-            }
-            else
-            {
-                globals.erase(p);
-            }
-        }
-
+        env = previous_env;
         return ret;
     }
-    throw RuntimeError{"P"};
+    throw RuntimeError{"Evaluation error: unexpected expression type"};
 }
 
 static void exec(const Stmt *s)
@@ -1887,7 +1853,7 @@ static void exec(const Stmt *s)
 
     if (auto f = dynamic_cast<const FunctionStmt *>(s))
     {
-        globals[f->name] = Value(std::make_shared<Function>(f->params, f->body.get()));
+        env->define(f->name, Value(std::make_shared<Function>(f->params, f->body.get())));
         return;
     }
     if (auto r = dynamic_cast<const ReturnStmt *>(s))
@@ -1925,16 +1891,27 @@ static void exec(const Stmt *s)
     if (auto f = dynamic_cast<const ForStmt *>(s))
     {
         Value iv = eval(f->iterable.get());
-        if (!std::holds_alternative<List>(iv))
+
+        std::vector<std::shared_ptr<Value>> items;
+
+        if (std::holds_alternative<List>(iv))
         {
-            throw RuntimeError{"Q"};
+            auto lst = std::get<List>(iv);
+            items.insert(items.end(), lst->begin(), lst->end());
         }
-
-        auto listPtr = std::get<List>(iv);
-        for (auto &el_ptr : *listPtr)
+        else if (std::holds_alternative<std::string>(iv))
         {
-            globals[f->var] = *el_ptr;
+            const std::string &str = std::get<std::string>(iv);
+            items.reserve(str.size());
+            for (char ch : str)
+                items.push_back(std::make_shared<Value>(std::string(1, ch)));
+        }
+        else
+            throw RuntimeError{"for: iterable must be list or string"};
 
+        for (auto &el_ptr : items)
+        {
+            env->assign(f->var, *el_ptr);
             try
             {
                 execBlock(f->body.get());
@@ -1966,7 +1943,8 @@ bool interpret(std::istream &in, std::ostream &out)
 {
     g_in = &in;
     g_out = &out;
-    globals.clear();
+    globals_env = std::make_shared<Environment>(nullptr);
+    env = globals_env;
     regBuiltins();
 
     std::string src{std::istreambuf_iterator<char>(in),
@@ -1983,8 +1961,7 @@ bool interpret(std::istream &in, std::ostream &out)
     }
     catch (const std::exception &e)
     {
-        std::cerr << "*** RUNTIME EXC: " << e.what() << '\n';
-        out << "EXCEPTION: " << e.what() << '\n';
+        out << "EXCEPTION: " << e.what() << "\n";
         return false;
     }
 }
