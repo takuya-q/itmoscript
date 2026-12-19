@@ -1,10 +1,10 @@
 # ITMOScript Interpreter
 
-**ITMOScript** — это интерпретатор динамически типизированного скриптового языка, написанный на современном C++ (C++17/20). Проект реализует полный цикл выполнения кода: от лексического и синтаксического анализа (Lexer & Parser) до построения абстрактного синтаксического дерева (AST) и его безопасного выполнения.
+**ITMOScript** is an interpreter for a dynamically typed scripting language written in modern C++ (C++17/20). It implements the full execution pipeline: lexical and syntax analysis (Lexer & Parser), Abstract Syntax Tree (AST) construction, and runtime evaluation.
 
-## Примеры кода (ITMOScript)
+## Code Examples (ITMOScript)
 
-### Вычисление чисел Фибоначчи
+### Fibonacci Numbers
 ```javascript
 // fibonacci.is
 fib = function(n)
@@ -16,7 +16,8 @@ end function
 
 println("Fib(10) = " + to_string(fib(10)))
 ```
-### Работа со списками и функциями высшего порядка
+
+### Lists and Functions
 ```javascript
 // list_ops.is
 process_data = function(data, multiplier)
@@ -31,12 +32,14 @@ push(my_list, 5)
 println(process_data(my_list, 10)) // [10, 20, 30, 40, 50]
 ```
 
-## Сборка и запуск
-### Требования
-* **C++20** совместимый компилятор
+## Building and Running
+
+### Requirements
+* **C++20**-compatible compiler
 * **CMake** `>= 3.10`
-* **Google Test** (автоматическая загрузка в процессе сборки)
-### Сборка проекта
+* **Google Test** (fetched automatically during the build)
+
+### Build
 ```bash
 git clone https://github.com/takuya-q/itmoscript.git
 cd itmoscript
@@ -44,12 +47,14 @@ mkdir build && cd build
 cmake ..
 make
 ```
-### Использование
-Для запуска скрипта передайте файл .is в качестве аргумента:
+
+### Usage
+Pass an `.is` script file as a command-line argument:
 ```bash
 ./itmoscript ../example/fibonacci.is
 ```
-### Запуск тестов
+
+### Running Tests
 ```bash
 cd build
 ctest --output-on-failure
